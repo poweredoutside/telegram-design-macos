@@ -11,9 +11,26 @@
 #include "ui/widgets/menu/menu_action.h"
 #include "ui/widgets/popup_menu.h"
 #include "ui/qt_object_factory.h"
+#include "styles/palette.h"
 #include "styles/style_widgets.h"
 
 namespace Ui::Menu {
+namespace {
+
+const style::Menu &AttentionStyle(bool withIcon, bool transparent) {
+	static const auto withTransparentBackground = [](style::Menu result) {
+		result.itemBg = st::transparent;
+		return result;
+	};
+	static const auto plain = withTransparentBackground(st::menuAttention);
+	static const auto withIcons = withTransparentBackground(
+		st::menuWithIconsAttention);
+	return withIcon
+		? (transparent ? withIcons : st::menuWithIconsAttention)
+		: (transparent ? plain : st::menuAttention);
+}
+
+} // namespace
 
 MenuCallback CreateAddActionCallback(not_null<Ui::PopupMenu*> menu) {
 	return MenuCallback([=](MenuCallback::Args a) -> QAction* {
@@ -43,9 +60,9 @@ MenuCallback CreateAddActionCallback(not_null<Ui::PopupMenu*> menu) {
 		} else if (a.isAttention) {
 			return menu->addAction(base::make_unique_q<Ui::Menu::Action>(
 				menu->menu(),
-				a.icon
-					? st::menuWithIconsAttention
-					: st::menuAttention,
+				AttentionStyle(
+					a.icon != nullptr,
+					menu->st().menu.itemBg->c.alpha() == 0),
 				Ui::Menu::CreateAction(
 					menu->menu().get(),
 					a.text,

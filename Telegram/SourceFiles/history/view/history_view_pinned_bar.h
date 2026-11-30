@@ -20,12 +20,22 @@ class Session;
 
 namespace Ui {
 class IconButton;
+class PinnedBar;
 class PlainShadow;
 class RoundButton;
 struct MessageBarContent;
 } // namespace Ui
 
+namespace Window {
+class SessionController;
+} // namespace Window
+
 namespace HistoryView {
+
+[[nodiscard]] std::unique_ptr<Ui::PinnedBar> CreatePinnedBar(
+	not_null<Window::SessionController*> controller,
+	not_null<QWidget*> parent,
+	not_null<QWidget*> backgroundHost);
 
 [[nodiscard]] rpl::producer<Ui::MessageBarContent> MessageBarContentByItemId(
 	not_null<Main::Session*> session,

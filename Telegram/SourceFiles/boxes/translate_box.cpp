@@ -528,6 +528,13 @@ void TranslateBox(
 	});
 }
 
+bool CanTranslateInMessageMenu(const TextWithEntities &text) {
+	return Core::App().settings().translateButtonEnabled()
+		&& ranges::any_of(text.text, [](QChar character) {
+			return character.isLetter();
+		});
+}
+
 bool SkipTranslate(TextWithEntities textWithEntities) {
 	const auto &text = textWithEntities.text;
 	if (text.isEmpty()) {

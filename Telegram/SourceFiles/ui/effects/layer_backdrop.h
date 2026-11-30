@@ -25,6 +25,11 @@ class RpWidget;
 // CaptureUnderLayer renders it.
 [[nodiscard]] bool CapturingUnderLayer();
 
+[[nodiscard]] QImage CaptureUnderWidget(
+	not_null<QWidget*> widget,
+	QRect area,
+	QColor fallback);
+
 class LayerBackdrop final : public base::has_weak_ptr {
 public:
 	LayerBackdrop(

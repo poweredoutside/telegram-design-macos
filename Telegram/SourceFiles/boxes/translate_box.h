@@ -25,6 +25,7 @@ void TranslateBox(
 	TextWithEntities text,
 	bool hasCopyRestriction);
 
+[[nodiscard]] bool CanTranslateInMessageMenu(const TextWithEntities &text);
 [[nodiscard]] bool SkipTranslate(TextWithEntities textWithEntities);
 
 [[nodiscard]] object_ptr<BoxContent> EditSkipTranslationLanguages();

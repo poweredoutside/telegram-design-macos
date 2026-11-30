@@ -3533,6 +3533,32 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 			}),
 			&st::menuIconAdd);
 	};
+	const auto addMessageTranslation = [&](HistoryItem *item, Element *view) {
+		if (!item || item->isService() || !view) {
+			return;
+		}
+		const auto media = view->media();
+		const auto hasTranscript = media && media->hasTextForCopy();
+		const auto translate = hasTranscript
+			? HistoryView::TransribedText(item)
+				.append('\n')
+				.append(item->originalText())
+			: item->originalText();
+		if (!Ui::CanTranslateInMessageMenu(translate)) {
+			return;
+		}
+		const auto itemId = item->fullId();
+		addTextAction(tr::lng_context_translate(tr::now), [=] {
+			if (const auto current = session->data().message(itemId)) {
+				_controller->show(Box(
+					Ui::TranslateBox,
+					current->history()->peer,
+					hasTranscript ? MsgId() : current->id,
+					translate,
+					hasCopyRestriction(current)));
+			}
+		}, &st::menuIconTranslate);
+	};
 	const auto lnkPhoto = link
 		? reinterpret_cast<PhotoData*>(
 			link->property(kPhotoLinkMediaProperty).toULongLong())
@@ -3562,7 +3588,7 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 					},
 					&st::menuIconCopy);
 			}
-			if (item && !Ui::SkipTranslate(selectedText.rich)) {
+			if (item && Ui::CanTranslateInMessageMenu(selectedText.rich)) {
 				const auto peer = item->history()->peer;
 				_menu->addAction(tr::lng_context_translate_selected({}), [=] {
 					_controller->show(Box(
@@ -3576,6 +3602,9 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 		}
 		addItemActions(item, item);
 		if (!selectedState.count) {
+			if (item && !isUponSelected) {
+				addMessageTranslation(item, viewByItem(item));
+			}
 			if (lnkPhoto) {
 				addPhotoActions(lnkPhoto, item);
 			} else {
@@ -3729,7 +3758,7 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 					},
 					&st::menuIconCopy);
 			}
-			if (item && !Ui::SkipTranslate(selectedText.rich)) {
+			if (item && Ui::CanTranslateInMessageMenu(selectedText.rich)) {
 				const auto peer = item->history()->peer;
 				_menu->addAction(tr::lng_context_translate_selected({}), [=] {
 					_controller->show(Box(
@@ -3837,27 +3866,7 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 							[=] { copyContextText(itemId); },
 							&st::menuIconCopy);
 					}
-					if ((!item->translation() || !_history->translatedTo())
-						&& (view->hasVisibleText() || mediaHasTextForCopy)) {
-						const auto peer = item->history()->peer;
-						const auto itemId = item->id;
-						const auto translate = mediaHasTextForCopy
-							? (HistoryView::TransribedText(item)
-								.append('\n')
-								.append(item->originalText()))
-							: item->originalText();
-						if (!translate.text.isEmpty()
-							&& !Ui::SkipTranslate(translate)) {
-							addTextAction(tr::lng_context_translate(tr::now), [=] {
-								_controller->show(Box(
-									Ui::TranslateBox,
-									peer,
-									mediaHasTextForCopy ? MsgId() : itemId,
-									translate,
-									hasRestriction));
-							}, &st::menuIconTranslate);
-						}
-					}
+					addMessageTranslation(item, view);
 				}
 				if (view) {
 					Tgw::AddLogAction(_menu, view, controller->uiShow());

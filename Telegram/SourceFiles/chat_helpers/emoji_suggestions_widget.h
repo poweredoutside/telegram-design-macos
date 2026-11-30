@@ -83,6 +83,7 @@ private:
 	[[nodiscard]] SuggestionsQuery getEmojiQuery();
 	void suggestionsUpdated(bool visible);
 	void updateGeometry();
+	void updateGlass();
 	void updateForceHidden();
 	void replaceCurrent(
 		const QString &replacement,

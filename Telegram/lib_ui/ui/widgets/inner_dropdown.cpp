@@ -104,6 +104,19 @@ void InnerDropdown::scrolled() {
 	}
 }
 
+void InnerDropdown::setBackgroundImage(QImage image) {
+	_backgroundImage = std::move(image);
+	update();
+}
+
+void InnerDropdown::paintBackground(QPainter &p, QRect inner) {
+	if (_backgroundImage.isNull()) {
+		_roundRect.paint(p, inner);
+	} else {
+		p.drawImage(inner, _backgroundImage);
+	}
+}
+
 void InnerDropdown::paintEvent(QPaintEvent *e) {
 	QPainter p(this);
 
@@ -127,7 +140,7 @@ void InnerDropdown::paintEvent(QPaintEvent *e) {
 		if (!_cache.isNull()) _cache = QPixmap();
 		const auto inner = rect().marginsRemoved(_st.padding);
 		_boxShadow.paint(p, inner, st::innerDropdownRadius);
-		_roundRect.paint(p, inner);
+		paintBackground(p, inner);
 	}
 }
 
@@ -351,7 +364,7 @@ QImage InnerDropdown::grabForPanelAnimation() {
 	result.fill(Qt::transparent);
 	{
 		QPainter p(&result);
-		_roundRect.paint(p, rect().marginsRemoved(_st.padding));
+		paintBackground(p, rect().marginsRemoved(_st.padding));
 		for (const auto child : children()) {
 			if (const auto widget = qobject_cast<QWidget*>(child)) {
 				RenderWidget(p, widget, widget->pos());

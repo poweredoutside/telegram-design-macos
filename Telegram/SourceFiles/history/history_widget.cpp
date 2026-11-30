@@ -10069,11 +10069,10 @@ void HistoryWidget::checkPinnedBarState() {
 	}
 
 	clearHidingPinnedBar();
-	_pinnedBar = std::make_unique<Ui::PinnedBar>(_topBars.get(), [=] {
-		return controller()->isGifPausedAtLeastFor(
-			Window::GifPauseReason::Any);
-	}, controller()->gifPauseLevelChanged(),
-		Core::Telega::UseWindows11Style());
+	_pinnedBar = HistoryView::CreatePinnedBar(
+		controller(),
+		_topBars.get(),
+		this);
 	auto pinnedRefreshed = Info::Profile::SharedMediaCountValue(
 		_peer,
 		MsgId(0), // topicRootId

@@ -2868,7 +2868,8 @@ public:
 			searchRows.emplace_back(row, SearchWords(title + u' ' + keywords));
 			return row->entity();
 		};
-		const auto button = Text(u"Кнопка «Перевести»"_q, u"Translate button"_q);
+		const auto button = Text(u"Кнопка «Перевести» в меню сообщения"_q,
+			u"Translate button in the message menu"_q);
 		AddToggle(addRow(button, u"контекстное меню context menu"_q), button,
 			rpl::single(settings->translateButtonEnabled()), [=](bool enabled) {
 				settings->setTranslateButtonEnabled(enabled);
@@ -2933,8 +2934,8 @@ public:
 			}), [=] { controller->show(Ui::EditSkipTranslationLanguages()); });
 		FinishGroupedSettingsRows(group);
 		AddGroupedSettingsFooter(section->entity(), rpl::single(Text(
-			u"Кнопка «Перевести» появляется в контекстном меню сообщения."_q,
-			u"The Translate button appears in a message’s context menu."_q)));
+			u"В этом меню можно вручную перевести текст сообщения или подпись к медиа."_q,
+			u"Use this menu to manually translate a message or media caption."_q)));
 		const auto empty = content->add(object_ptr<Ui::SlideWrap<Ui::FlatLabel>>(
 			content, object_ptr<Ui::FlatLabel>(content,
 				rpl::single(Text(u"Ничего не найдено"_q, u"No results"_q)),
@@ -3062,7 +3063,7 @@ public:
 		const auto session = &controller->session();
 		const auto settings = &session->settings();
 		beginGroups();
-		const auto profile = addGroup(Text(u"Профиль"_q, u"Profile"_q), u"id dc номер phone"_q);
+		const auto profile = addGroup(Text(u"Профиль"_q, u"Profile"_q), u"id dc номер phone регистрация registration"_q);
 		AddDisplayOption(profile, Text(u"Относительное время в сети"_q, u"Relative last-seen time"_q),
 			Option::RelativeLastSeen);
 		AddToggle(profile, Text(u"Скрывать номер телефона"_q, u"Hide my phone number"_q),
@@ -3074,6 +3075,10 @@ public:
 			Info::Profile::kOptionShowPeerIdBelowAbout);
 		AddDisplayOption(profile, Text(u"Показывать дата-центр фото профиля"_q,
 			u"Show the profile photo’s data center"_q), Option::ProfilePhotoDc);
+		AddClientOption(profile, controller, Text(
+			u"Показывать дату регистрации в профиле"_q,
+			u"Show account registration date in profiles"_q),
+			Info::Profile::kOptionShowRegistrationDate);
 		addGroupFooter(Text(u"Скрытие номера действует только на этом устройстве."_q,
 			u"The phone number is hidden on this device."_q));
 		const auto archive = addGroup(Text(u"Архив"_q, u"Archive"_q));
@@ -3518,8 +3523,15 @@ void ShowTelegaBadgeRequest(
 	}));
 }
 
+[[nodiscard]] bool CanManageTelegaBadges(not_null<Main::Session*> session) {
+	return !session->isTestMode() && session->userId() == kTelegaBadgeOwner;
+}
+
 void ShowTelegaBadgeManagement(
 		not_null<Window::SessionController*> controller) {
+	if (!CanManageTelegaBadges(&controller->session())) {
+		return;
+	}
 	using BadgeType = Api::TelegaBadges::Type;
 	using BadgeResult = Api::TelegaBadges::Result;
 	enum class Action { Sponsor, Developer, Revoke };
@@ -3528,8 +3540,8 @@ void ShowTelegaBadgeManagement(
 		box->setWidth(style::ConvertScale(440));
 		const auto id = AddSettingsInput(
 			box,
-			u"Telegram ID"_q,
-			QString::number(controller->session().userId().bare),
+			Text(u"Telegram ID получателя"_q, u"Recipient Telegram ID"_q),
+			QString(),
 			20);
 		const auto row = box->addRow(object_ptr<Ui::RpWidget>(box));
 		const auto token = new Ui::PasswordInput(
@@ -3631,7 +3643,7 @@ void ShowTelegaBadgeManagement(
 			if (*busy) {
 				return;
 			}
-			if (controller->session().userId() != kTelegaBadgeOwner) {
+			if (!CanManageTelegaBadges(&controller->session())) {
 				box->closeBox();
 				return;
 			}
@@ -3746,7 +3758,7 @@ public:
 		)->setClickedCallback([=] {
 			ShowTelegaBadgeRequest(controller);
 		});
-		if (controller->session().userId() == kTelegaBadgeOwner) {
+		if (CanManageTelegaBadges(&controller->session())) {
 			AddButtonWithIcon(
 				badges,
 				rpl::single(Text(u"Управление бейджами"_q, u"Manage badges"_q)),
@@ -3757,7 +3769,8 @@ public:
 			});
 		}
 		const auto contacts = addGroup(
-			u"Telega Desktop"_q, u"разработчик канал developer channel dev_outside windows_custom"_q);
+			u"Telega Desktop"_q,
+			u"разработчик канал чат developer channel chat dev_outside telega_release telega_release_chat"_q);
 		const auto addContact = [&](
 				QString title,
 				QString username,
@@ -3781,7 +3794,14 @@ public:
 			st::menuIconProfile,
 			Window::ResolveType::Profile);
 		addContact(Text(u"Канал"_q, u"Channel"_q),
-			u"windows_custom"_q, st::menuIconChannel, Window::ResolveType::Default);
+			u"telega_release"_q,
+			st::menuIconChannel,
+			Window::ResolveType::Default);
+		addContact(
+			Text(u"Чат Telega Desktop/Android"_q, u"Telega Desktop/Android Chat"_q),
+			u"telega_release_chat"_q,
+			st::menuIconDiscussion,
+			Window::ResolveType::Default);
 		finishGroups();
 	}
 
@@ -4376,7 +4396,8 @@ public:
 		setAccessibleName(_category.title);
 		setAccessibleDescription(_category.subtitle);
 		setCursor(Qt::PointingHandCursor);
-		setFocusPolicy(Qt::StrongFocus);
+		setAttribute(Qt::WA_Hover);
+		setFocusPolicy(Qt::TabFocus);
 	}
 
 	bool matches(const QString &query) const {
@@ -4504,10 +4525,10 @@ public:
 			},
 			{ Text(u"Сообщения"_q, u"Messages"_q), Text(u"Жесты, ввод, стикеры, медиа"_q, u"Gestures, input, stickers, media"_q), u"emoji reactions реакции send запятая упоминание копирование comma mention copy toast hd video перемотка видео хвостиков bubble tails пауза pause клик click секунды seconds просмотр views пересылка forward цитата quote count символы gifs голосовые voice калькулятор calculator меню menu online сведения details quick actions быстрые действия poll опрос gemini расшифровка"_q, &st::menuIconChatBubble, Messages::Id() },
 			{ Text(u"Перевод"_q, u"Translation"_q), Text(u"Сервис, язык, чаты"_q, u"Service, language, chats"_q), u"language переводчик google встроенный"_q, &st::menuIconTranslate, Translation::Id() },
-			{ Text(u"Приватность"_q, u"Privacy"_q), Text(u"Профиль и сохранение сообщений"_q, u"Profile and message retention"_q), u"номер phone профиль profile dc дата-центр last seen посещения password capture скриншот захват стрим streamer music обложка печатает typing прочитано read receipt истории stories online offline ghost авторы участники authors members удалённые удаленные изменения deleted edited message retention"_q, &st::menuIconLock, Privacy::Id() },
+			{ Text(u"Приватность"_q, u"Privacy"_q), Text(u"Профиль и сохранение сообщений"_q, u"Profile and message retention"_q), u"номер phone профиль profile регистрация registration dc дата-центр last seen посещения password capture скриншот захват стрим streamer music обложка печатает typing прочитано read receipt истории stories online offline ghost авторы участники authors members удалённые удаленные изменения deleted edited message retention"_q, &st::menuIconLock, Privacy::Id() },
 			{ Text(u"Сеть"_q, u"Network"_q), Text(u"Прокси, загрузки"_q, u"Proxy and downloads"_q), u"tg-ws-proxy connection memory папка загрузок download folder upload ускорение speed cloudflare http/2 домены worker"_q, &st::menuIconNetwork, Network::Id() },
 			{ Text(u"Обновления"_q, u"Updates"_q), Text(u"GitHub, резервная копия"_q, u"GitHub, preferences backup"_q), u"auto версия импорт экспорт установить install restart перезапуск"_q, &st::menuIconRestore, Updates::Id() },
-			{ Text(u"Поддержать"_q, u"Support"_q), Text(u"Бейдж, CloudTips, контакты"_q, u"Badge, CloudTips, contacts"_q), u"бейдж badge значок донат пожертвования donate разработчик developer канал channel dev_outside windows_custom"_q, &st::menuIconLike, SupportProject::Id() },
+			{ Text(u"Поддержать"_q, u"Support"_q), Text(u"Бейдж, CloudTips, контакты"_q, u"Badge, CloudTips, contacts"_q), u"бейдж badge значок донат пожертвования donate разработчик developer канал channel чат chat dev_outside telega_release telega_release_chat"_q, &st::menuIconLike, SupportProject::Id() },
 		};
 		for (auto &category : categories) {
 			const auto target = category.section;

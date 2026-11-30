@@ -203,6 +203,47 @@ QImage CaptureUnderLayer(
 	return image;
 }
 
+QImage CaptureUnderWidget(
+		not_null<QWidget*> widget,
+		QRect area,
+		QColor fallback) {
+	const auto target = QPointer(widget->parentWidget());
+	if (!target || area.isEmpty() || CapturingUnderLayer()) {
+		return {};
+	}
+	const auto overlay = QPointer(widget.get());
+	const auto capture = area.translated(widget->pos());
+	const auto origin = capture.topLeft();
+	const auto ratio = widget->devicePixelRatioF();
+	auto image = QImage(
+		capture.size() * ratio,
+		QImage::Format_ARGB32_Premultiplied);
+	image.setDevicePixelRatio(ratio);
+	image.fill(fallback);
+	++CapturingDepth;
+	const auto restore = gsl::finally([] {
+		--CapturingDepth;
+	});
+	auto p = QPainter(&image);
+	RenderWidget(p, target.data(), QPoint(), capture, QWidget::IgnoreMask);
+	if (target && overlay) {
+		const auto children = DirectChildren(target.data());
+		for (const auto &child : children) {
+			if (!overlay || child == overlay) {
+				break;
+			}
+			if (child
+				&& child->parentWidget() == target
+				&& !child->isHidden()
+				&& !child->isWindow()) {
+				RenderPart(p, child.data(), child->pos(), capture, origin);
+			}
+		}
+	}
+	p.end();
+	return image;
+}
+
 bool CapturingUnderLayer() {
 	return (CapturingDepth > 0);
 }

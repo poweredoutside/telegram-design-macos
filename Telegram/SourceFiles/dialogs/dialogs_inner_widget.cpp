@@ -34,6 +34,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/file_utilities.h"
 #include "core/shortcuts.h"
 #include "core/ui_integration.h"
+#include "ui/platform/ui_platform_utility.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/popup_menu.h"
 #include "ui/widgets/scroll_area.h"
@@ -82,6 +83,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_session_settings.h"
 #include "menu/menu_mark_as_read.h"
 #include "menu/menu_sponsored.h"
+#include "window/themes/window_theme_glass.h"
 #include "window/notifications_manager.h"
 #include "window/window_controller.h"
 #include "window/window_session_controller.h"
@@ -101,6 +103,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "boxes/peer_list_box.h"
 #include "api/api_chat_filters.h"
 #include "base/qt/qt_common_adapters.h"
+#include "styles/palette.h"
 #include "styles/style_dialogs.h"
 #include "styles/style_boxes.h"
 #include "styles/style_chat.h" // popupMenuExpandedSeparator
@@ -126,6 +129,16 @@ constexpr auto kStartDragToFilterThresholdX = kStartReorderThreshold;
 constexpr auto kStartDragToFilterThresholdY = 75;
 constexpr auto kQueryPreviewLimit = 32;
 constexpr auto kPreviewPostsLimit = 3;
+
+const style::PopupMenu &GlassChatContextMenuStyle() {
+	static const auto result = [] {
+		auto result = st::popupMenuExpandedSeparator;
+		result.radius = st::dialogsRowRadius;
+		result.menu.itemBg = st::transparent;
+		return result;
+	}();
+	return result;
+}
 
 [[nodiscard]] uint64 RowsCacheKey(Entry *entry) {
 	return uint64(reinterpret_cast<quintptr>(entry));
@@ -4233,13 +4246,17 @@ void InnerWidget::contextMenuEvent(QContextMenuEvent *e) {
 		mousePressReleased(e->globalPos(), _pressButton, e->modifiers());
 	}
 
-	_menu = base::make_unique_q<Ui::PopupMenu>(
-		this,
-		(!row.fullId
-			? st::popupMenuExpandedSeparator
-			: (_searchResultsOnlyTitle && !session().supportMode())
-			? st::popupMenuWithIcons
-			: st::defaultPopupMenu));
+	const auto useGlass = !row.fullId
+		&& Ui::Platform::TranslucentWindowsSupported()
+		&& Window::Theme::GlassStyle().enabled;
+	const auto &menuStyle = useGlass
+		? GlassChatContextMenuStyle()
+		: !row.fullId
+		? st::popupMenuExpandedSeparator
+		: (_searchResultsOnlyTitle && !session().supportMode())
+		? st::popupMenuWithIcons
+		: st::defaultPopupMenu;
+	_menu = base::make_unique_q<Ui::PopupMenu>(this, menuStyle);
 	if (row.fullId) {
 		if (session().supportMode()) {
 			fillSupportSearchMenu(_menu.get());
@@ -4255,7 +4272,12 @@ void InnerWidget::contextMenuEvent(QContextMenuEvent *e) {
 				.section = Dialogs::EntryState::Section::ContextMenu,
 				.filterId = _filterId,
 			},
-			addAction);
+			Ui::Menu::MenuCallback([=](Ui::Menu::MenuCallback::Args &&args) {
+				if (useGlass && args.fillSubmenu && !args.submenuSt) {
+					args.submenuSt = &st::popupMenuExpandedSeparator;
+				}
+				return addAction(std::move(args));
+			}));
 	}
 	QObject::connect(_menu.get(), &QObject::destroyed, [=] {
 		if (_menuRow.key) {
@@ -4278,10 +4300,21 @@ void InnerWidget::contextMenuEvent(QContextMenuEvent *e) {
 	}
 	if (_menu->empty()) {
 		_menu = nullptr;
+		return;
+	}
+	if (useGlass) {
+		if (!_menu->prepareGeometryFor(e->globalPos())) {
+			_menu = nullptr;
+			return;
+		}
+		Window::Theme::SetupGlassPopupMenu(
+			_menu.get(),
+			st::popupMenuExpandedSeparator.menu.itemBg->c);
+		_menu->popupPrepared();
 	} else {
 		_menu->popup(e->globalPos());
-		e->accept();
 	}
+	e->accept();
 }
 
 void InnerWidget::showSponsoredMenu(int peerSearchIndex, QPoint globalPos) {

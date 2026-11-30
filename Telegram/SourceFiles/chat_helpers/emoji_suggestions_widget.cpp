@@ -8,9 +8,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "chat_helpers/emoji_suggestions_widget.h"
 
 #include "chat_helpers/emoji_keywords.h"
+#include "core/core_telega_preferences.h"
 #include "core/core_settings.h"
 #include "core/application.h"
 #include "emoji_suggestions_helper.h"
+#include "ui/effects/layer_backdrop.h"
 #include "ui/effects/ripple_animation.h"
 #include "ui/widgets/shadow.h"
 #include "ui/widgets/inner_dropdown.h"
@@ -28,6 +30,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_document.h"
 #include "data/stickers/data_custom_emoji.h"
 #include "data/stickers/data_stickers.h"
+#include "window/themes/window_theme_glass.h"
 #include "styles/style_chat_helpers.h"
 
 #include <QtWidgets/QApplication>
@@ -51,6 +54,8 @@ public:
 		bool suggestCustomEmoji,
 		Fn<bool(not_null<DocumentData*>)> allowCustomWithoutPremium);
 	~SuggestionsWidget();
+
+	void setGlassOpacity(std::optional<float64> opacity);
 
 	void showWithQuery(SuggestionsQuery query, bool force = false);
 	void selectFirstResult();
@@ -132,6 +137,7 @@ private:
 	Fn<bool(not_null<DocumentData*>)> _allowCustomWithoutPremium;
 
 	Ui::RoundRect _overRect;
+	std::optional<float64> _glassOpacity;
 
 	base::flat_map<
 		not_null<DocumentData*>,
@@ -398,13 +404,22 @@ void SuggestionsWidget::scrollByWheelEvent(not_null<QWheelEvent*> e) {
 	}
 }
 
+void SuggestionsWidget::setGlassOpacity(std::optional<float64> opacity) {
+	if (_glassOpacity != opacity) {
+		_glassOpacity = opacity;
+		update();
+	}
+}
+
 void SuggestionsWidget::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
 
 	_repaintScheduled = false;
 
 	const auto clip = e->rect();
-	p.fillRect(clip, _st.bg);
+	if (!_glassOpacity) {
+		p.fillRect(clip, _st.bg);
+	}
 
 	const auto shift = innerShift();
 	p.translate(-shift);
@@ -452,7 +467,7 @@ void SuggestionsWidget::paintFadings(QPainter &p) const {
 		1.);
 	const auto shift = innerShift();
 	if (o_left > 0.) {
-		p.setOpacity(o_left);
+		p.setOpacity(o_left * _glassOpacity.value_or(1.));
 		const auto rect = myrtlrect(
 			shift.x(),
 			0,
@@ -466,7 +481,7 @@ void SuggestionsWidget::paintFadings(QPainter &p) const {
 		0.,
 		1.);
 	if (o_right > 0.) {
-		p.setOpacity(o_right);
+		p.setOpacity(o_right * _glassOpacity.value_or(1.));
 		const auto rect = myrtlrect(
 			shift.x() + width() - _st.fadeRight.width(),
 			0,
@@ -740,6 +755,18 @@ SuggestionsController::SuggestionsController(
 			_options.suggestCustomEmoji,
 			_options.allowCustomWithoutPremium));
 
+	if (Core::Telega::UseMacOSStyle()) {
+		Window::Theme::GlassStyleValue() | rpl::on_next([=] {
+			if (shown()) {
+				updateGlass();
+			}
+		}, _lifetime);
+		style::PaletteChanged() | rpl::on_next([=] {
+			if (shown()) {
+				updateGlass();
+			}
+		}, _lifetime);
+	}
 	setReplaceCallback(nullptr);
 
 	const auto fieldCallback = [=](not_null<QEvent*> event) {
@@ -1024,11 +1051,12 @@ void SuggestionsController::suggestionsUpdated(bool visible) {
 	_shown = visible;
 	if (_shown) {
 		_container->resizeToContent();
+		if (!_forceHidden && (_container->isHidden() || _container->isHiding())) {
+			raise();
+		}
+		const auto weak = QPointer(this);
 		updateGeometry();
-		if (!_forceHidden) {
-			if (_container->isHidden() || _container->isHiding()) {
-				raise();
-			}
+		if (weak && !_forceHidden) {
 			_container->showAnimated(
 				Ui::PanelAnimation::Origin::BottomLeft);
 		}
@@ -1069,6 +1097,47 @@ void SuggestionsController::updateGeometry() {
 		origin = (origin == PanelAnimation::Origin::BottomRight) ? PanelAnimation::Origin::TopRight : PanelAnimation::Origin::TopLeft;
 	}
 	_container->move(point);
+	if (shown()) {
+		updateGlass();
+	}
+}
+
+void SuggestionsController::updateGlass() {
+	if (!Core::Telega::UseMacOSStyle() || CapturingUnderLayer()) {
+		return;
+	}
+	const auto glass = Window::Theme::GlassStyle();
+	const auto dropdown = QPointer(_container.get());
+	const auto suggestions = _suggestions;
+	if (!dropdown || !suggestions) {
+		return;
+	}
+	const auto inner = dropdown->rect().marginsRemoved(_st.dropdown.padding);
+	if (!glass.enabled || inner.isEmpty()) {
+		dropdown->setBackgroundImage({});
+		suggestions->setGlassOpacity(std::nullopt);
+		return;
+	}
+	const auto tint = _st.bg->c;
+	const auto ratio = dropdown->devicePixelRatioF();
+	const auto backdrop = (glass.opacity < 100)
+		? CaptureUnderWidget(dropdown.data(), inner, tint)
+		: QImage();
+	if (!dropdown || !suggestions) {
+		return;
+	}
+	const auto area = QRect(QPoint(), inner.size());
+	auto image = QImage(
+		area.size() * ratio,
+		QImage::Format_ARGB32_Premultiplied);
+	image.setDevicePixelRatio(ratio);
+	image.fill(Qt::transparent);
+	{
+		auto p = QPainter(&image);
+		PaintLiquidGlass(p, area, backdrop, tint, glass, st::innerDropdownRadius);
+	}
+	dropdown->setBackgroundImage(std::move(image));
+	suggestions->setGlassOpacity(glass.opacity / 100.);
 }
 
 void SuggestionsController::updateForceHidden() {
@@ -1076,7 +1145,11 @@ void SuggestionsController::updateForceHidden() {
 	if (_forceHidden) {
 		_container->hideFast();
 	} else if (_shown) {
-		_container->showFast();
+		const auto weak = QPointer(this);
+		updateGeometry();
+		if (weak) {
+			_container->showFast();
+		}
 	}
 }
 

@@ -20,15 +20,23 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/history_item_components.h"
 #include "history/history.h"
 #include "core/click_handler_types.h"
+#include "core/core_telega_preferences.h"
 #include "core/ui_integration.h"
 #include "base/weak_ptr.h"
 #include "apiwrap.h"
 #include "ui/dynamic_image.h"
+#include "ui/chat/pinned_bar.h"
 #include "ui/effects/spoiler_mess.h"
 #include "ui/power_saving.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/labels.h"
 #include "ui/basic_click_handlers.h"
+#include "window/section_widget.h"
+#include "window/window_controller.h"
+#include "window/window_session_controller.h"
+#include "window/themes/window_theme_glass.h"
+#include "window/themes/window_theme_live_wallpaper.h"
+#include "mainwidget.h"
 #include "styles/style_chat_helpers.h"
 
 namespace HistoryView {
@@ -393,6 +401,70 @@ rpl::producer<HistoryItem*> PinnedBarItemWithCustomButton(
 		}, lifetime);
 		return lifetime;
 	});
+}
+
+std::unique_ptr<Ui::PinnedBar> CreatePinnedBar(
+		not_null<Window::SessionController*> controller,
+		not_null<QWidget*> parent,
+		not_null<QWidget*> backgroundHost) {
+	auto setupMacBackground = Fn<void(not_null<Ui::RpWidget*>)>();
+	if (Core::Telega::UseMacOSStyle()) {
+		setupMacBackground = [=](not_null<Ui::RpWidget*> widget) {
+			const auto cache = widget->lifetime().make_state<
+				Ui::LiquidGlassBackdropCache>();
+			Window::Theme::GlassStyleValue(
+			) | rpl::skip(1) | rpl::on_next([=] {
+				widget->update();
+			}, widget->lifetime());
+			widget->paintRequest() | rpl::on_next([=](QRect clip) {
+				const auto inset = style::ConvertScale(2);
+				const auto area = widget->rect().adjusted(0, inset, 0, -inset);
+				if (!clip.intersects(area)) {
+					return;
+				}
+				const auto glass = Window::Theme::GlassStyle();
+				const auto tint = st::topBarBg->c;
+				auto backdrop = QImage();
+				if (glass.enabled && glass.opacity < 100) {
+					Window::Theme::ObserveLiveWallpaper(widget);
+					const auto content = controller->content();
+					const auto origin = widget->mapTo(
+						backgroundHost.get(),
+						area.topLeft()) - QPoint(0, content->backgroundFromY());
+					const auto ratio = glass.blur > 0
+						? 1.
+						: widget->devicePixelRatioF();
+					backdrop = QImage(area.size() * ratio,
+						QImage::Format_ARGB32_Premultiplied);
+					backdrop.setDevicePixelRatio(ratio);
+					backdrop.fill(tint);
+					auto sample = QPainter(&backdrop);
+					sample.translate(-origin);
+					Window::SectionWidget::PaintBackground(
+						sample,
+						controller->currentChatTheme(),
+						QSize(backgroundHost->width(), content->height()),
+						QRect(origin, area.size()),
+						controller->isGifPausedAtLeastFor(
+							Window::GifPauseReason::Any));
+				}
+				auto p = QPainter(widget);
+				Ui::PaintLiquidGlass(
+					p,
+					area,
+					backdrop,
+					tint,
+					glass,
+					style::ConvertScale(16),
+					cache);
+			}, widget->lifetime());
+		};
+	}
+	return std::make_unique<Ui::PinnedBar>(parent, [=] {
+		return controller->isGifPausedAtLeastFor(Window::GifPauseReason::Any);
+	}, controller->gifPauseLevelChanged(),
+		Core::Telega::UseWindows11Style(),
+		std::move(setupMacBackground));
 }
 
 [[nodiscard]] object_ptr<Ui::RoundButton> CreatePinnedBarCustomButton(

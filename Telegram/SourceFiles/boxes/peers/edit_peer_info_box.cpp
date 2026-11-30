@@ -72,6 +72,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/controls/emoji_button.h"
 #include "ui/controls/userpic_button.h"
 #include "ui/effects/premium_graphics.h"
+#include "ui/layers/box_background.h"
 #include "ui/new_badges.h"
 #include "ui/rect.h"
 #include "ui/rp_widget.h"
@@ -131,12 +132,61 @@ constexpr auto kWelcomePreviewLength = 8;
 		200);
 }
 
+const style::InputField &EditFieldStyle(
+		not_null<Ui::RpWidget*> parent,
+		const style::InputField &st) {
+	if (!Ui::BoxUsesCustomBackground(parent)) {
+		return st;
+	}
+	const auto copy = parent->lifetime().make_state<style::InputField>(st);
+	copy->textBg = st::transparent;
+	copy->textBgActive = st::transparent;
+	return *copy;
+}
+
+const style::SettingsButton &EditButtonStyle(
+		not_null<QWidget*> parent,
+		const style::SettingsButton &st) {
+	const auto owner = dynamic_cast<Ui::RpWidget*>(parent.get());
+	if (!owner || !Ui::BoxUsesCustomBackground(parent)) {
+		return st;
+	}
+	const auto copy = owner->lifetime().make_state<style::SettingsButton>(st);
+	copy->textBg = st::transparent;
+	return *copy;
+}
+
+void AddEditDivider(not_null<Ui::VerticalLayout*> container) {
+	if (Ui::BoxUsesCustomBackground(container)) {
+		Ui::AddSkip(container, st::boxDividerHeight);
+	} else {
+		Ui::AddDivider(container);
+	}
+}
+
+template <typename Text>
+void AddEditDividerText(not_null<Ui::VerticalLayout*> container, Text text) {
+	if (!Ui::BoxUsesCustomBackground(container)) {
+		Ui::AddDividerText(container, std::move(text));
+		return;
+	}
+	const auto copy = container->lifetime().make_state<style::DividerLabel>(
+		st::defaultDividerLabel);
+	copy->bar.bg = st::transparent;
+	Ui::AddDividerText(
+		container,
+		std::move(text),
+		st::defaultBoxDividerLabelPadding,
+		*copy,
+		RectPart::None);
+}
+
 void AddSkip(
 		not_null<Ui::VerticalLayout*> container,
 		int top = st::editPeerTopButtonsLayoutSkip,
 		int bottom = st::editPeerTopButtonsLayoutSkipToBottom) {
 	Ui::AddSkip(container, top);
-	Ui::AddDivider(container);
+	AddEditDivider(container);
 	Ui::AddSkip(container, bottom);
 }
 
@@ -738,7 +788,7 @@ object_ptr<Ui::RpWidget> Controller::createTitleEdit() {
 		_wrap,
 		object_ptr<Ui::InputField>(
 			_wrap,
-			st::editPeerTitleField,
+			EditFieldStyle(_wrap.get(), st::editPeerTitleField),
 			(_isBot
 				? tr::lng_dlg_new_bot_name
 				: _isGroup
@@ -850,7 +900,7 @@ object_ptr<Ui::RpWidget> Controller::createDescriptionEdit() {
 		_wrap,
 		object_ptr<Ui::InputField>(
 			_wrap,
-			st::editPeerDescription,
+			EditFieldStyle(_wrap.get(), st::editPeerDescription),
 			Ui::InputField::Mode::MultiLine,
 			tr::lng_create_group_description(),
 			_peer->about()),
@@ -919,7 +969,7 @@ object_ptr<Ui::RpWidget> Controller::createStickersEdit() {
 
 	Ui::AddSkip(container, bottomSkip);
 
-	Ui::AddDividerText(
+	AddEditDividerText(
 		container,
 		tr::lng_group_stickers_description());
 
@@ -1314,7 +1364,7 @@ void Controller::fillColorIndexButton() {
 		_controls.buttonsLayout,
 		_navigation->uiShow(),
 		_peer,
-		st::managePeerColorsButton);
+		EditButtonStyle(_controls.buttonsLayout, st::managePeerColorsButton));
 }
 
 void Controller::fillAutoTranslateButton() {
@@ -1425,7 +1475,7 @@ void Controller::fillSignaturesButton() {
 	}, _controls.buttonsLayout->lifetime());
 
 	Ui::AddSkip(_controls.buttonsLayout);
-	Ui::AddDividerText(
+	AddEditDividerText(
 		_controls.buttonsLayout,
 		rpl::conditional(
 			signs->toggledValue(),
@@ -1917,7 +1967,7 @@ void Controller::fillCommunitySection() {
 			[=] { ShowAddToCommunityBox(_navigation, peer); },
 			{ &st::menuIconCommunity });
 		Ui::AddSkip(container);
-		Ui::AddDividerText(container, isBot
+		AddEditDividerText(container, isBot
 			? tr::lng_community_add_about_bot()
 			: _isGroup
 			? tr::lng_community_add_about()
@@ -2286,7 +2336,7 @@ void Controller::fillBotVerifyAccounts() {
 		},
 		{ &st::menuIconFactcheck });
 	Ui::AddSkip(inner);
-	Ui::AddDivider(inner);
+	AddEditDivider(inner);
 }
 
 void Controller::submitTitle() {
@@ -3126,6 +3176,7 @@ EditPeerInfoBox::EditPeerInfoBox(
 }
 
 void EditPeerInfoBox::prepare() {
+	Ui::AllowBoxBackgroundWithScroll(this);
 	const auto controller = Ui::CreateChild<Controller>(
 		this,
 		_navigation,
@@ -3168,7 +3219,7 @@ object_ptr<Ui::SettingsButton> EditPeerInfoBox::CreateButton(
 	auto result = object_ptr<Ui::SettingsButton>(
 		parent,
 		rpl::duplicate(text),
-		st.button);
+		EditButtonStyle(parent, st.button));
 	const auto button = result.data();
 	button->addClickHandler(callback);
 

@@ -24,8 +24,9 @@ PinnedBar::PinnedBar(
 	not_null<QWidget*> parent,
 	Fn<bool()> customEmojiPaused,
 	rpl::producer<> customEmojiPausedChanges,
-	bool unigramCard)
-: _sideInset(unigramCard ? style::ConvertScale(8) : 0)
+	bool unigramCard,
+	Fn<void(not_null<RpWidget*>)> setupMacBackground)
+: _sideInset(style::ConvertScale(setupMacBackground ? 12 : unigramCard ? 8 : 0))
 , _wrap(parent, object_ptr<RpWidget>(parent))
 , _shadow(std::make_unique<PlainShadow>(_wrap.parentWidget()))
 , _customEmojiPaused(std::move(customEmojiPaused)) {
@@ -43,19 +44,23 @@ PinnedBar::PinnedBar(
 		_wrap.setAttribute(Qt::WA_OpaquePaintEvent);
 	}
 
-	_wrap.entity()->paintRequest(
-	) | rpl::on_next([=](QRect clip) {
-		auto p = QPainter(_wrap.entity());
-		if (_sideInset) {
-			const auto radius = style::ConvertScale(16);
-			auto hq = PainterHighQualityEnabler(p);
-			p.setPen(Qt::NoPen);
-			p.setBrush(st::historyPinnedBg);
-			p.drawRoundedRect(_wrap.entity()->rect(), radius, radius);
-		} else {
-			p.fillRect(clip, st::historyPinnedBg);
-		}
-	}, lifetime());
+	if (setupMacBackground) {
+		setupMacBackground(_wrap.entity());
+	} else {
+		_wrap.entity()->paintRequest(
+		) | rpl::on_next([=](QRect clip) {
+			auto p = QPainter(_wrap.entity());
+			if (_sideInset) {
+				const auto radius = style::ConvertScale(16);
+				auto hq = PainterHighQualityEnabler(p);
+				p.setPen(Qt::NoPen);
+				p.setBrush(st::historyPinnedBg);
+				p.drawRoundedRect(_wrap.entity()->rect(), radius, radius);
+			} else {
+				p.fillRect(clip, st::historyPinnedBg);
+			}
+		}, lifetime());
+	}
 
 	if (customEmojiPausedChanges) {
 		std::move(

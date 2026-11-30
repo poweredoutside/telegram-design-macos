@@ -191,7 +191,12 @@ private:
 	void connectingAnimationCallback();
 
 	void paintTopBar(Painter &p, QRect floatingTitle);
-	void paintFloatingHeader(Painter &p, QRect clip, QRect title, int slide);
+	void paintFloatingHeader(
+		Painter &p,
+		QRect clip,
+		QRect title,
+		QRect selection,
+		int slide);
 	[[nodiscard]] QRect floatingTitleRect() const;
 	[[nodiscard]] PeerData *titleNamePeer() const;
 	void paintStatus(

@@ -26,7 +26,8 @@ public:
 		not_null<QWidget*> parent,
 		Fn<bool()> customEmojiPaused,
 		rpl::producer<> customEmojiPausedChanges,
-		bool unigramCard = false);
+		bool unigramCard = false,
+		Fn<void(not_null<RpWidget*>)> setupMacBackground = nullptr);
 	~PinnedBar();
 
 	void show();

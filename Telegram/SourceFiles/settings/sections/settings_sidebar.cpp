@@ -508,6 +508,24 @@ Sidebar::Sidebar(
 	profile->toggleOn(query->value() | rpl::map([](const QString &text) {
 		return text.isEmpty();
 	}), anim::type::instant);
+	if (Core::Telega::UseMacOSStyle()) {
+		const auto accounts = content->add(
+			object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(
+				content, object_ptr<Ui::VerticalLayout>(content)));
+		const auto current = &controller->session();
+		auto events = SetupAccounts(accounts->entity(), controller, {
+			.showAccount = [=](not_null<Main::Session*> session) {
+				return session.get() != current;
+			},
+			.showAddAccount = false,
+		});
+		accounts->toggleOn(rpl::combine(
+			query->value(),
+			std::move(events.hasRows)
+		) | rpl::map([](const QString &text, bool hasRows) {
+			return text.isEmpty() && hasRows;
+		}), anim::type::instant);
+	}
 	const auto skip = [&](int height) {
 		const auto wrap = content->add(Ui::CreateSlideSkipWidget(
 			content, style::ConvertScale(height)));

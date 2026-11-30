@@ -212,6 +212,7 @@ struct TopBarWidget::FloatingHeader {
 	Ui::LiquidGlassBackdropCache back;
 	Ui::LiquidGlassBackdropCache title;
 	Ui::LiquidGlassBackdropCache actions;
+	Ui::LiquidGlassBackdropCache selection;
 	int actionsWidth = 0;
 };
 
@@ -252,10 +253,17 @@ TopBarWidget::TopBarWidget(
 		}, lifetime());
 	}
 
-	_clear->setTextTransform(Ui::RoundButtonTextTransform::ToUpper);
-	_forward->setTextTransform(Ui::RoundButtonTextTransform::ToUpper);
-	_sendNow->setTextTransform(Ui::RoundButtonTextTransform::ToUpper);
-	_delete->setTextTransform(Ui::RoundButtonTextTransform::ToUpper);
+	const auto mac = Core::Telega::UseMacOSStyle();
+	const auto transform = mac
+		? Ui::RoundButtonTextTransform::NoTransform
+		: Ui::RoundButtonTextTransform::ToUpper;
+	for (const auto button : {
+			_clear.data(), _forward.data(), _sendNow.data(), _delete.data() }) {
+		button->setTextTransform(transform);
+		if (mac) {
+			button->setFullRadius(true);
+		}
+	}
 
 	Lang::Updated(
 	) | rpl::on_next([=] {
@@ -682,6 +690,7 @@ void TopBarWidget::paintFloatingHeader(
 		Painter &p,
 		QRect clip,
 		QRect title,
+		QRect selection,
 		int slide) {
 	Window::Theme::ObserveLiveWallpaper(this);
 	const auto tint = st::topBarBg->c;
@@ -741,17 +750,20 @@ void TopBarWidget::paintFloatingHeader(
 		Ui::PaintLiquidGlass(
 			p, area, sample, tint, glass, area.height() / 2, &cache);
 	};
-	const auto edge = style::ConvertScale(kHeaderInset);
-	const auto actions = _floatingHeader->actionsWidth;
-	if (!_back->isHidden()) {
-		paint(_back->geometry(), _floatingHeader->back);
+	if (usesFloatingChatHeader() && slide < TopBarHeight()) {
+		const auto edge = style::ConvertScale(kHeaderInset);
+		const auto actions = _floatingHeader->actionsWidth;
+		if (!_back->isHidden()) {
+			paint(_back->geometry(), _floatingHeader->back);
+		}
+		paint(myrtlrect(title.translated(0, slide)), _floatingHeader->title);
+		paint(myrtlrect(
+			width() - edge - actions,
+			edge + slide,
+			actions,
+			style::ConvertScale(kHeaderBubbleSize)), _floatingHeader->actions);
 	}
-	paint(myrtlrect(title.translated(0, slide)), _floatingHeader->title);
-	paint(myrtlrect(
-		width() - edge - actions,
-		edge + slide,
-		actions,
-		style::ConvertScale(kHeaderBubbleSize)), _floatingHeader->actions);
+	paint(selection, _floatingHeader->selection);
 }
 
 void TopBarWidget::paintEvent(QPaintEvent *e) {
@@ -777,9 +789,21 @@ void TopBarWidget::paintEvent(QPaintEvent *e) {
 		&& _activeChat.key.peer()
 		&& !_chooseForReportReason
 		&& slidingTop < 0;
+	const auto selection = _floatingHeader
+		&& !_chooseForReportReason
+		&& selectedButtonsTop > -TopBarHeight()
+		&& selectedButtonsTop >= searchFieldTop
+		? QRect(0, selectedButtonsTop, width(), TopBarHeight()).marginsRemoved({
+			style::ConvertScale(6),
+			style::ConvertScale(4),
+			style::ConvertScale(6),
+			style::ConvertScale(4),
+		})
+		: QRect();
 	const auto title = floating ? floatingTitleRect() : QRect();
-	if (floating || roundedPanel) {
-		paintFloatingHeader(p, e->rect(), title, slidingTop + TopBarHeight());
+	if (floating || roundedPanel || !selection.isEmpty()) {
+		paintFloatingHeader(
+			p, e->rect(), title, selection, slidingTop + TopBarHeight());
 	} else {
 		p.fillRect(QRect(0, 0, width(), TopBarHeight()), st::topBarBg);
 	}

@@ -72,11 +72,13 @@ using UpdateFlag = Data::PeerUpdate::Flag;
 
 [[nodiscard]] int ParseRegistrationDate(const QString &text) {
 	// MM.YYYY
-	if (text.size() != 7 || text[2] != '.') {
+	const auto separator = text.indexOf('.');
+	if ((separator != 1 && separator != 2)
+		|| text.size() != separator + 5) {
 		return 0;
 	}
-	const auto month = text.mid(0, 2).toInt();
-	const auto year = text.mid(3, 4).toInt();
+	const auto month = text.left(separator).toInt();
+	const auto year = text.mid(separator + 1).toInt();
 	return (year > 2012 && year < 2100 && month > 0 && month <= 12)
 		? (year * 100) + month
 		: 0;
@@ -860,6 +862,9 @@ void PeerData::saveTranslationDisabled(bool disabled) {
 void PeerData::setBarSettings(const MTPPeerSettings &data) {
 	data.match([&](const MTPDpeerSettings &data) {
 		const auto wasPaysPerMessage = paysPerMessage();
+		const auto wasRegistration = _barDetails
+			? _barDetails->registrationDate
+			: 0;
 		if (!data.vbusiness_bot_id()
 			&& !data.vrequest_chat_title()
 			&& !data.vcharge_paid_message_stars()
@@ -914,6 +919,10 @@ void PeerData::setBarSettings(const MTPPeerSettings &data) {
 			| (data.is_business_bot_can_reply()
 				? Flag::BusinessBotCanReply
 				: Flag()));
+		const auto registration = _barDetails ? _barDetails->registrationDate : 0;
+		if (wasRegistration != registration) {
+			session().changes().peerUpdated(this, UpdateFlag::BarSettings);
+		}
 		if (wasPaysPerMessage != paysPerMessage()) {
 			session().changes().peerUpdated(
 				this,

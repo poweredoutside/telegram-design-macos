@@ -24,6 +24,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "window/window_session_controller.h"
 #include "menu/menu_ttl.h"
 #include "ui/controls/userpic_button.h"
+#include "ui/layers/box_background.h"
 #include "ui/widgets/checkbox.h"
 #include "ui/toast/toast.h"
 #include "ui/widgets/fields/input_field.h"
@@ -559,6 +560,18 @@ GroupInfoBox::GroupInfoBox(
 void GroupInfoBox::prepare() {
 	setMouseTracking(true);
 
+	const auto customBackground = Ui::BoxUsesCustomBackground(this);
+	const auto fieldStyle = [&](const style::InputField &st)
+		-> const style::InputField & {
+		if (!customBackground) {
+			return st;
+		}
+		const auto copy = lifetime().make_state<style::InputField>(st);
+		copy->textBg = st::transparent;
+		copy->textBgActive = st::transparent;
+		return *copy;
+	};
+
 	_photo.create(
 		this,
 		&_navigation->parentController()->window(),
@@ -568,7 +581,7 @@ void GroupInfoBox::prepare() {
 	_photo->showCustomOnChosen();
 	_title.create(
 		this,
-		st::defaultInputField,
+		fieldStyle(st::defaultInputField),
 		(_type == Type::Channel
 			? tr::lng_dlg_new_channel_name
 			: tr::lng_dlg_new_group_name)(),
@@ -586,7 +599,7 @@ void GroupInfoBox::prepare() {
 	if (_type != Type::Group) {
 		_description.create(
 			this,
-			st::newGroupDescription,
+			fieldStyle(st::newGroupDescription),
 			Ui::InputField::Mode::MultiLine,
 			tr::lng_create_group_description());
 		_description->show();

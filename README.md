@@ -5,11 +5,11 @@
 
 ## Скачать установщик
 
-[Скачать Telega Desktop 1.0.5 x64 RELEASE для Windows](https://github.com/poweredoutside/telegram-design-macos/releases/download/v1.0.5/Telega-Desktop-Setup-x64.exe)
+[Скачать Telega Desktop 1.0.6 x64 RELEASE для Windows](https://github.com/poweredoutside/telegram-design-macos/releases/download/v1.0.6/Telega-Desktop-Setup-x64.exe)
 
 [Страница релизов и контрольные суммы](https://github.com/poweredoutside/telegram-design-macos/releases)
 
-Текущая версия — **Telega Desktop 1.0.5 x64 RELEASE** для Windows 10 версии 1809 и новее и Windows 11.
+Текущая версия — **Telega Desktop 1.0.6 x64 RELEASE** для Windows 10 версии 1809 и новее и Windows 11.
 Установщик не подписан сертификатом Windows, поэтому система может показать предупреждение о неизвестном издателе.
 
 Установите приложение в отдельную папку, предложенную установщиком, и войдите в свой аккаунт.
@@ -32,7 +32,7 @@
 - ИИ-чат с Gemini, OpenAI, Claude и Perplexity. [Справка по настройкам](docs/telega-settings.md).
 - Живые обои, свои иконки приложения и локальное сохранение сообщений.
 
-[Полный список изменений 1.0.5](docs/releases/1.0.5.md) · [Изменения 1.0.4](docs/releases/1.0.4.md) · [Изменения 1.0.3](docs/releases/1.0.3.md).
+[Полный список изменений 1.0.6](docs/releases/1.0.6.md) · [Изменения 1.0.5](docs/releases/1.0.5.md) · [Изменения 1.0.4](docs/releases/1.0.4.md) · [Изменения 1.0.3](docs/releases/1.0.3.md).
 
 Это адаптация интерфейса Telegram Desktop для Windows; полное визуальное и функциональное совпадение с нативным macOS-клиентом не заявляется.
 
@@ -82,7 +82,7 @@ cmake --build out --config Release --target Telegram --parallel 4
 Библиотеки сборки и инструменты нужно подготовить отдельно; их бинарные файлы не включены в репозиторий.
 Исходные upstream-workflows сохранены в `docs/upstream-workflows` и автоматически не запускаются.
 
-## Проверка версии 1.0.5
+## Проверка версии 1.0.6
 
 Проверены запуск Release с чистым профилем, значок ярлыка и контрольные суммы файлов выпуска.
 

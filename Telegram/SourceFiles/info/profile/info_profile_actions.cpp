@@ -73,6 +73,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "info/info_memento.h"
 #include "inline_bots/bot_attach_web_view.h"
 #include "iv/iv_instance.h"
+#include "lang/lang_instance.h"
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
 #include "menu/menu_mute.h"
@@ -155,6 +156,37 @@ base::options::toggle ShowChannelJoinedBelowAbout({
 	.name = "Show Channel Joined Date in Profile",
 	.description = "Show when you join Channel under its Description.",
 });
+
+base::options::toggle ShowRegistrationDate({
+	.id = kOptionShowRegistrationDate,
+	.name = "Show Registration Date in Profile",
+	.description = "Show the account registration month when Telegram provides it.",
+});
+
+[[nodiscard]] rpl::producer<TextWithEntities> RegistrationDateValue(
+		not_null<UserData*> user) {
+	auto enabled = rpl::single(ShowRegistrationDate.value()) | rpl::then(
+		ShowRegistrationDate.changes() | rpl::map([] {
+			return ShowRegistrationDate.value();
+		})) | rpl::distinct_until_changed() | rpl::before_next([=](bool enabled) {
+		if (enabled && !user->registrationMonth()
+			&& !user->isSelf() && !user->isBot() && !user->isInaccessible()) {
+			user->session().api().requestPeerSettings(user);
+		}
+	});
+	return rpl::combine(
+		std::move(enabled),
+		user->session().changes().peerFlagsValue(
+			user, Data::PeerUpdate::Flag::BarSettings),
+		rpl::single(rpl::empty) | rpl::then(Lang::GetInstance().updated())
+	) | rpl::map([=](bool enabled, auto, auto) {
+		const auto month = user->registrationMonth();
+		const auto year = user->registrationYear();
+		return (enabled && month && year)
+			? TextWithEntities{ .text = langMonthOfYearFull(month, year) }
+			: TextWithEntities();
+	}) | rpl::distinct_until_changed();
+}
 
 [[nodiscard]] rpl::producer<TextWithEntities> UsernamesSubtext(
 		not_null<PeerData*> peer,
@@ -1894,6 +1926,20 @@ Section DetailsFiller::makeInfo() {
 			SetupAboutPeerIdDrag(extra.text, user);
 		}
 
+		const auto registration = rows->lifetime().make_state<
+			rpl::variable<TextWithEntities>>();
+		RegistrationDateValue(user) | rpl::on_next([=](TextWithEntities value) {
+			*registration = std::move(value);
+		}, rows->lifetime());
+		addInfoOneLine(
+			tr::lng_new_contact_registration(),
+			registration->value(),
+			QString(),
+			st::infoProfileLabeledPadding,
+			st::defaultPopupMenu,
+			anim::type::instant,
+			&st::menuIconSchedule);
+
 		if (!user->isBot()) {
 			tracker.track(result->add(
 				CreateBirthday(result, controller, user, unigram),
@@ -3455,6 +3501,7 @@ object_ptr<Ui::RpWidget> ActionsFiller::fill() {
 
 } // namespace
 
+const char kOptionShowRegistrationDate[] = "show-profile-registration-date";
 const char kOptionShowPeerIdBelowAbout[] = "show-peer-id-below-about";
 const char kOptionShowChannelJoinedBelowAbout[] = "show-channel-joined-below-about";
 

@@ -7,7 +7,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/view/history_view_context_menu.h"
 
-#include "ui/effects/liquid_glass.h"
 #include "ui/platform/ui_platform_utility.h"
 #include "window/themes/window_theme_glass.h"
 
@@ -1984,7 +1983,7 @@ void FillContextMenuItems(
 	}
 	if (request.overSelection
 		&& view
-		&& !Ui::SkipTranslate(list->getSelectedText().rich)) {
+		&& Ui::CanTranslateInMessageMenu(list->getSelectedText().rich)) {
 		const auto owner = &view->history()->owner();
 		result->addAction(tr::lng_context_translate_selected(tr::now), [=] {
 			if (const auto item = owner->message(itemId)) {
@@ -2059,32 +2058,34 @@ void FillContextMenuItems(
 					}
 				}, &st::menuIconCopy);
 			}
-
-			const auto translate = mediaHasTextForCopy
-				? (HistoryView::TransribedText(item)
-					.append('\n')
-					.append(item->originalText()))
-				: item->originalText();
-			if ((!item->translation() || !item->history()->translatedTo())
-				&& !translate.text.isEmpty()
-				&& !Ui::SkipTranslate(translate)) {
-				addTextAction(tr::lng_context_translate(tr::now), [=] {
-					if (const auto item = owner->message(itemId)) {
-						list->controller()->show(Box(
-							Ui::TranslateBox,
-							item->history()->peer,
-							mediaHasTextForCopy
-								? MsgId()
-								: item->fullId().msg,
-							translate,
-							list->hasCopyRestriction(item)));
-					}
-				}, &st::menuIconTranslate);
-			}
 		}
 		Tgw::AddLogAction(result, view, list->controller()->uiShow());
 	}
 
+	if (item && view && !item->isService() && !poll
+		&& !request.overSelection && !hasSelection
+		&& (!link || lnkPhoto || lnkDocument)) {
+		const auto media = view->media();
+		const auto hasTranscript = media && media->hasTextForCopy();
+		const auto translate = hasTranscript
+			? HistoryView::TransribedText(item)
+				.append('\n')
+				.append(item->originalText())
+			: item->originalText();
+		if (Ui::CanTranslateInMessageMenu(translate)) {
+			const auto owner = &item->history()->owner();
+			addTextAction(tr::lng_context_translate(tr::now), [=] {
+				if (const auto current = owner->message(itemId)) {
+					list->controller()->show(Box(
+						Ui::TranslateBox,
+						current->history()->peer,
+						hasTranscript ? MsgId() : current->id,
+						translate,
+						list->hasCopyRestriction(current)));
+				}
+			}, &st::menuIconTranslate);
+		}
+	}
 	AddCopyLinkAction(result, link);
 	AddMessageActions(result, request, list);
 	if (!deferredTextActions.empty()) {
@@ -2202,34 +2203,19 @@ const style::PopupMenu &GlassMessageContextMenuStyle() {
 		auto result = st::popupMenuWithIcons;
 		result.radius = style::ConvertScale(14);
 		result.menu.itemBg = st::transparent;
+		const auto inset = style::ConvertScale(10);
+		const auto skip = style::ConvertScale(5);
+		result.menu.separator.padding = { inset, skip, inset, skip };
 		return result;
 	}();
 	return result;
 }
 
-void SetupMessageMenuGlass(not_null<Ui::PopupMenu*> menu) {
-	const auto tint = st::popupMenuWithIcons.menu.itemBg->c;
-	const auto glass = Window::Theme::GlassStyle();
-	const auto area = menu->inner();
-	const auto backdrop = glass.opacity < 100
-		? Ui::CaptureLiquidGlassBackdrop(
-			*menu->parentWidget()->window(),
-			QRect(menu->mapToGlobal(area.topLeft()), area.size()),
-			tint)
-		: QImage();
-	const auto layer = Ui::CreateChild<Ui::RpWidget>(menu.get());
-	const auto cache = layer->lifetime().make_state<Ui::LiquidGlassBackdropCache>();
-	layer->setAttribute(Qt::WA_TransparentForMouseEvents);
-	menu->sizeValue() | rpl::on_next([=](QSize size) {
-		layer->resize(size);
-	}, layer->lifetime());
-	layer->paintRequest() | rpl::on_next([=] {
-		auto painter = QPainter(layer);
-		Ui::PaintLiquidGlass(
-			painter, menu->inner(), backdrop, tint, glass, menu->st().radius, cache);
-	}, layer->lifetime());
-	layer->show();
-	layer->lower();
+const style::MenuSeparator *MessageMetadataSeparator(
+		not_null<Ui::PopupMenu*> menu) {
+	return (&menu->st() == &GlassMessageContextMenuStyle())
+		? &menu->st().menu.separator
+		: &st::expandedMenuSeparator;
 }
 
 } // namespace
@@ -2637,7 +2623,13 @@ bool ShowMessageContextMenu(
 		return false;
 	}
 	if (&menu->st() == &GlassMessageContextMenuStyle()) {
-		SetupMessageMenuGlass(menu);
+		auto glass = Window::Theme::GlassStyle();
+		glass.opacity = std::max(glass.opacity, 80);
+		glass.blur = std::max(glass.blur, 32);
+		Window::Theme::SetupGlassPopupMenu(
+			menu,
+			st::popupMenuWithIcons.menu.itemBg->c,
+			glass);
 	}
 	menu->popupPrepared();
 	return true;
@@ -2696,7 +2688,7 @@ void AddPollActions(
 		for (const auto &answer : poll->answers) {
 			text.append('\n').append(radio).append(answer.text);
 		}
-		if (!Ui::SkipTranslate(text)) {
+		if (Ui::CanTranslateInMessageMenu(text)) {
 			menu->addAction(tr::lng_context_translate(tr::now), [=] {
 				if (const auto item = poll->owner().message(itemId)) {
 					controller->show(Box(
@@ -2795,7 +2787,7 @@ void AddWhenEditedForwardedAuthorActionHelper(
 	if (const auto forwarded = item->Get<HistoryMessageForwarded>()) {
 		if (!forwarded->story && forwarded->psaType.isEmpty()) {
 			if (insertSeparator && !menu->empty()) {
-				menu->addSeparator(&st::expandedMenuSeparator);
+				menu->addSeparator(MessageMetadataSeparator(menu));
 			}
 			menu->addAction(Ui::WhenReadContextAction(
 				menu.get(),
@@ -2804,7 +2796,7 @@ void AddWhenEditedForwardedAuthorActionHelper(
 	} else if (const auto edited = item->Get<HistoryMessageEdited>()) {
 		if (!item->hideEditedBadge()) {
 			if (insertSeparator && !menu->empty()) {
-				menu->addSeparator(&st::expandedMenuSeparator);
+				menu->addSeparator(MessageMetadataSeparator(menu));
 			}
 			if (item->history()->session().messagePrimaryEditedDate()) {
 				const auto sent = base::unixtime::parse(item->date());
@@ -2830,7 +2822,7 @@ void AddWhenEditedForwardedAuthorActionHelper(
 	}
 	if (item->canLookupMessageAuthor()) {
 		if (insertSeparator && !menu->empty()) {
-			menu->addSeparator(&st::expandedMenuSeparator);
+			menu->addSeparator(MessageMetadataSeparator(menu));
 		}
 		menu->addAction(MakeMessageAuthorAction(menu, item, controller));
 	}
@@ -2896,7 +2888,7 @@ void AddWhoReactedAction(
 		}
 	};
 	if (!menu->empty()) {
-		menu->addSeparator(&st::expandedMenuSeparator);
+		menu->addSeparator(MessageMetadataSeparator(menu));
 	}
 	if (item->history()->peer->isUser()) {
 		AddWhenEditedForwardedAuthorActionHelper(

@@ -50,6 +50,7 @@ public:
 	}
 	void setMaxHeight(int newMaxHeight);
 	void resizeToContent();
+	void setBackgroundImage(QImage image);
 
 	void otherEnter();
 	void otherLeave();
@@ -92,6 +93,7 @@ protected:
 private:
 	QPointer<RpWidget> doSetOwnedWidget(object_ptr<RpWidget> widget);
 	QImage grabForPanelAnimation();
+	void paintBackground(QPainter &p, QRect inner);
 	void startShowAnimation();
 	void startOpacityAnimation(bool hiding);
 	void prepareCache();
@@ -110,6 +112,7 @@ private:
 	const style::InnerDropdown &_st;
 
 	RoundRect _roundRect;
+	QImage _backgroundImage;
 	BoxShadow _boxShadow;
 	PanelAnimation::Origin _origin = PanelAnimation::Origin::TopLeft;
 	std::unique_ptr<PanelAnimation> _showAnimation;

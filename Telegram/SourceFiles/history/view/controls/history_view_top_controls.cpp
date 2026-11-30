@@ -835,11 +835,7 @@ void TopControls::checkPinnedBarState() {
 	}
 
 	clearHidingPinnedBar();
-	_pinnedBar = std::make_unique<Ui::PinnedBar>(_topBars.get(), [=] {
-		return _controller->isGifPausedAtLeastFor(
-			Window::GifPauseReason::Any);
-	}, _controller->gifPauseLevelChanged(),
-		Core::Telega::UseWindows11Style());
+	_pinnedBar = CreatePinnedBar(_controller, _topBars.get(), _parent.get());
 	auto pinnedRefreshed = Info::Profile::SharedMediaCountValue(
 		_history->peer,
 		topicRootId,

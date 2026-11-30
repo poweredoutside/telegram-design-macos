@@ -6,7 +6,9 @@
 #include "ui/effects/layer_backdrop.h"
 #include "ui/layers/box_background.h"
 #include "ui/layers/layer_widget.h"
+#include "ui/qt_object_factory.h"
 #include "ui/style/style_core.h"
+#include "ui/widgets/popup_menu.h"
 
 #include <QtGui/QPainter>
 #include <rpl/event_stream.h>
@@ -107,6 +109,38 @@ void SetGlassStyle(Ui::LiquidGlassStyle style) {
 
 rpl::producer<Ui::LiquidGlassStyle> GlassStyleValue() {
 	return rpl::single(GlassStyle()) | rpl::then(Changes.events());
+}
+
+void SetupGlassPopupMenu(
+		not_null<Ui::PopupMenu*> menu,
+		QColor tint,
+		Ui::LiquidGlassStyle glass) {
+	const auto area = menu->inner();
+	const auto backdrop = (glass.opacity < 100)
+		? Ui::CaptureLiquidGlassBackdrop(
+			*menu->parentWidget()->window(),
+			QRect(menu->mapToGlobal(area.topLeft()), area.size()),
+			tint)
+		: QImage();
+	const auto layer = Ui::CreateChild<Ui::RpWidget>(menu.get());
+	const auto cache = layer->lifetime().make_state<Ui::LiquidGlassBackdropCache>();
+	layer->setAttribute(Qt::WA_TransparentForMouseEvents);
+	menu->sizeValue() | rpl::on_next([=](QSize size) {
+		layer->resize(size);
+	}, layer->lifetime());
+	layer->paintRequest() | rpl::on_next([=] {
+		auto p = QPainter(layer);
+		Ui::PaintLiquidGlass(
+			p,
+			menu->inner(),
+			backdrop,
+			tint,
+			glass,
+			menu->st().radius,
+			cache);
+	}, layer->lifetime());
+	layer->show();
+	layer->lower();
 }
 
 bool GlassDialogsEnabled() {
