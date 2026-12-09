@@ -7,10 +7,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
-#include "ui/rp_widget.h"
 #include "ui/effects/animations.h"
 #include "ui/text/text.h"
 #include "ui/widgets/shadow.h"
+#include "ui/rp_widget.h"
 
 namespace style {
 struct ProfileTabsStrip;
@@ -29,7 +29,15 @@ struct StripTab {
 
 class TabsStrip final : public Ui::RpWidget {
 public:
-	TabsStrip(QWidget *parent, const style::ProfileTabsStrip &st);
+	enum class WidthMode {
+		Natural,
+		Equal,
+	};
+
+	TabsStrip(
+		QWidget *parent,
+		const style::ProfileTabsStrip &st,
+		WidthMode mode = WidthMode::Natural);
 
 	void setTextContext(Ui::Text::MarkedContext context);
 	void setCentered(bool centered);
@@ -57,6 +65,7 @@ private:
 	void paintEvent(QPaintEvent *e) override;
 	bool eventHook(QEvent *e) override;
 
+	void layoutEqualButtons(int newWidth);
 	void validateContent(QRect island);
 	void invalidate();
 
@@ -80,6 +89,7 @@ private:
 
 	const style::ProfileTabsStrip &_st;
 	bool _centered = false;
+	const WidthMode _mode = WidthMode::Natural;
 	Ui::Text::MarkedContext _context;
 	Ui::BoxShadow _shadow;
 	QImage _content;

@@ -49,7 +49,8 @@ test profiles, signing keys or debug symbols with any artifact.
    Do not change the upstream Telegram version files for a Telega-only release.
    The fork maps the version to `10000000 + MAJOR * 1000000 + MINOR * 1000 + PATCH`
    so the first numbered Telega build is newer than the old `7004004` builds.
-2. In a clean packaging directory, stage `Telegram.exe`, `Updater.exe` and
+2. In a clean packaging directory, stage `Telegram.exe`, `Updater.exe`,
+   `modules/x64/TelegramWidgetHelper.exe` and
    `modules/x64/d3d/d3dcompiler_47.dll` from the Release output. Use the Packer
    built in the same tree; it defaults to that build's Telega update number:
 
@@ -57,6 +58,7 @@ test profiles, signing keys or debug symbols with any artifact.
    & $packer -channel stable -target win64 `
      -keys-loc $publicTrust -local-key $releasePrivateKey `
      -local-key-id design-release-1 -path Telegram.exe -path Updater.exe `
+     -path modules/x64/TelegramWidgetHelper.exe `
      -path modules/x64/d3d/d3dcompiler_47.dll
    ```
 

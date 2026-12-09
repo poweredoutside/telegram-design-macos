@@ -21,6 +21,7 @@ ipch/
 .vs/
 .vscode/
 .cache/
+.cargo/
 compile_commands.json
 
 /Telegram/log.txt
@@ -83,5 +84,3 @@ tdata/
 *.p12
 *.pem
 Telegram-macOS-Design-Setup-*.exe
-
-[Aa][Gg][Ee][Nn][Tt][Ss].[Mm][Dd]

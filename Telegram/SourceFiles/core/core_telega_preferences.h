@@ -57,6 +57,8 @@ enum class DisplayOption {
 	WideChannelPosts,
 	HideMacNavigationContacts,
 	HideMacNavigationCalls,
+	SendVideoAsRound,
+	LocalPremium,
 };
 
 enum class ChannelBottomAction { Mute, Discussion, Hidden };

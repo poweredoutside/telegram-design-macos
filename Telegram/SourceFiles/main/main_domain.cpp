@@ -9,24 +9,24 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "core/application.h"
 #include "core/core_settings.h"
-#include "core/shortcuts.h"
 #include "core/crash_reports.h"
+#include "core/shortcuts.h"
+#include "data/data_changes.h"
+#include "data/data_peer_values.h" // Data::AmPremiumValue.
+#include "data/data_session.h"
+#include "data/data_user.h"
+#include "export/export_settings.h"
 #include "main/main_account.h"
 #include "main/main_session.h"
-#include "data/data_session.h"
-#include "data/data_changes.h"
-#include "data/data_user.h"
 #include "mtproto/mtproto_config.h"
 #include "mtproto/mtproto_dc_options.h"
-#include "storage/storage_domain.h"
-#include "storage/storage_account.h"
 #include "storage/localstorage.h"
-#include "export/export_settings.h"
+#include "storage/storage_account.h"
+#include "storage/storage_domain.h"
 #include "wallet/wallet_unlock.h"
 #include "wallet/wallet_vault.h"
 #include "window/notifications_manager.h"
 #include "window/window_controller.h"
-#include "data/data_peer_values.h" // Data::AmPremiumValue.
 
 namespace Main {
 
@@ -241,6 +241,22 @@ Account *Domain::maybeLastOrSomeAuthedAccount() {
 	return result;
 }
 
+Account *Domain::maybeProductionAccount() const {
+	const auto production = [](not_null<Account*> account) {
+		return account->sessionExists() && !account->mtp().isTestMode();
+	};
+	const auto active = _active.current();
+	if (active && production(active)) {
+		return active;
+	}
+	for (const auto &[index, account] : _accounts) {
+		if (production(account.get())) {
+			return account.get();
+		}
+	}
+	return nullptr;
+}
+
 int Domain::accountsAuthedCount() const {
 	auto result = 0;
 	for (const auto &[index, account] : _accounts) {
@@ -327,7 +343,6 @@ void Domain::scheduleUpdateUnreadBadge() {
 
 not_null<Main::Account*> Domain::add(MTP::Environment environment) {
 	Expects(started());
-	Expects(_accounts.size() < kPremiumMaxAccounts);
 
 	static const auto cloneConfig = [](const MTP::Config &config) {
 		return std::make_unique<MTP::Config>(config);
@@ -384,17 +399,15 @@ void Domain::addActivated(MTP::Environment environment, bool newWindow) {
 			activate(account);
 		}
 	};
-	if (accounts().size() < maxAccounts()) {
-		added(add(environment));
-	} else {
-		for (auto &[index, account] : accounts()) {
-			if (!account->sessionExists()
-				&& account->mtp().environment() == environment) {
-				added(account.get());
-				break;
-			}
+	for (const auto &[index, account] : accounts()) {
+		if (!account->sessionExists()
+			&& !account->destroyingSession()
+			&& account->mtp().environment() == environment) {
+			added(account.get());
+			return;
 		}
 	}
+	added(add(environment));
 }
 
 void Domain::watchSession(not_null<Account*> account) {
@@ -407,11 +420,6 @@ void Domain::watchSession(not_null<Account*> account) {
 			scheduleUpdateUnreadBadge();
 		}, session->lifetime());
 
-		Data::AmPremiumValue(
-			session
-		) | rpl::on_next([=] {
-			_lastMaxAccounts = maxAccounts();
-		}, session->lifetime());
 	}, account->lifetime());
 
 	account->sessionChanges(
@@ -609,20 +617,6 @@ void Domain::scheduleWriteAccounts() {
 		_writeAccountsScheduled = false;
 		_local->writeAccounts();
 	});
-}
-
-int Domain::maxAccounts() const {
-	const auto premiumCount = ranges::count_if(accounts(), [](
-			const Main::Domain::AccountWithIndex &d) {
-		return d.account->sessionExists()
-			&& (d.account->session().premium()
-				|| d.account->session().isTestMode());
-	});
-	return std::min(int(premiumCount) + kMaxAccounts, kPremiumMaxAccounts);
-}
-
-rpl::producer<int> Domain::maxAccountsChanges() const {
-	return _lastMaxAccounts.changes();
 }
 
 } // namespace Main

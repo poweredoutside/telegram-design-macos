@@ -23,7 +23,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "info/peer_gifts/info_peer_gifts_widget.h"
 #include "info/profile/info_profile_actions.h"
 #include "info/profile/info_profile_icon.h"
-#include "info/profile/info_profile_section_stack.h"
 #include "info/profile/info_profile_top_bar.h"
 #include "info/profile/info_profile_values.h"
 #include "info/profile/info_profile_widget.h"
@@ -38,6 +37,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "lang/lang_instance.h"
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
+#include "media/stories/media_stories_post.h"
 #include "mtproto/sender.h"
 #include "settings/settings_common.h"
 #include "ui/boxes/confirm_box.h"
@@ -52,8 +52,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/widgets/popup_menu.h"
 #include "ui/wrap/slide_wrap.h"
 #include "ui/wrap/vertical_layout.h"
-#include "ui/vertical_list.h"
 #include "ui/ui_utility.h"
+#include "ui/vertical_list.h"
+
 #include "styles/style_credits.h"
 #include "styles/style_dialogs.h"
 #include "styles/style_info.h"
@@ -297,7 +298,8 @@ void InnerWidget::setupTop() {
 	} else if (_isStackBottom || _myProfile) {
 		if (_peer->isSelf()) {
 			createProfileTop();
-		} else if (_peer->owner().stories().hasArchive(_peer)) {
+		} else if (_peer->owner().stories().hasArchive(_peer)
+			|| ::Media::Stories::CanPostStory(_peer)) {
 			createButtons();
 		} else {
 			startTop();
@@ -324,16 +326,22 @@ void InnerWidget::createProfileTop() {
 	const auto unigram = Core::Telega::UseWindows11Style();
 	const auto material = Core::Telega::UseMaterial3Style()
 		&& style::MaterialDesign().grouped;
-	auto stack = SectionStack(_top, unigram || material);
-	BuildProfileDetailsSections(
-		stack,
+	const auto skip = st::infoProfileSkip;
+	Ui::AddSkip(_top, skip);
+	auto blocks = Ui::VerticalBlocks(_top, {
+		.skip = skip,
+		.duration = st::infoSlideDuration,
+		.separatorGap = (unigram || material) ? style::ConvertScale(14) : 0,
+	});
+	Profile::AddDetailsBlocks(
+		blocks,
 		_controller,
 		_peer,
 		nullptr,
 		nullptr,
 		{ v::null });
 
-	stack.addPlainSeparator();
+	blocks.addSeparator();
 	if (unigram) {
 		auto tabs = object_ptr<TabsStrip>(_top, st::infoUnigramProfileTabsStrip);
 		const auto raw = tabs.data();
@@ -377,8 +385,7 @@ void InnerWidget::createProfileTop() {
 			selectProfileTab(id);
 			raw->setActiveTab(id);
 		}, raw->lifetime());
-		stack.add({ .widget = std::move(tabs) });
-		stack.finalize();
+		blocks.add({ .widget = std::move(tabs) });
 		finalizeTop(false);
 		return;
 	}
@@ -401,7 +408,7 @@ void InnerWidget::createProfileTop() {
 			tracker.track(rows->add(std::move(button)));
 			return raw;
 		}
-		stack.add({
+		blocks.add({
 			.widget = std::move(button),
 			.shown = raw->toggledValue(),
 		});
@@ -419,19 +426,18 @@ void InnerWidget::createProfileTop() {
 			: &st::profileBg;
 		::Settings::FinishGroupedSettingsRows(rows, background);
 		cardWidget->toggleOn(tracker.atLeastOneShownValue());
-		stack.add({
+		blocks.add({
 			.widget = std::move(card),
 			.shown = cardWidget->toggledValue(),
 		});
 	}
-	stack.finalize();
-	if (cardWidget) {
-		cardWidget->finishAnimating();
-	}
-	// Layout insertion shows even wrappers whose initial toggle is off.
 	for (const auto button : buttons) {
 		button->finishAnimating();
 	}
+	if (cardWidget) {
+		cardWidget->finishAnimating();
+	}
+	Ui::AddSkip(_top, skip);
 
 	finalizeTop(false);
 }
@@ -480,9 +486,37 @@ void InnerWidget::selectProfileTab(const QString &id) {
 
 void InnerWidget::createButtons() {
 	startTop();
+	if (auto post = makePostButton()) {
+		_top->add(std::move(post))->finishAnimating();
+	}
 	_top->add(makeArchiveButton())->finishAnimating();
 	_top->add(makeRecentButton())->finishAnimating();
 	finalizeTop();
+}
+
+object_ptr<Ui::SlideWrap<>> InnerWidget::makePostButton() {
+	Expects(_top != nullptr);
+
+	if (!::Media::Stories::CanPostStory(_peer)) {
+		return nullptr;
+	}
+	auto wrap = object_ptr<Ui::SlideWrap<Ui::SettingsButton>>(
+		_top,
+		object_ptr<Ui::SettingsButton>(
+			_top,
+			tr::lng_story_post_button(),
+			st::infoSharedMediaButton));
+	const auto post = wrap.data()->entity();
+	post->addClickHandler([=] {
+		::Media::Stories::PostStory(
+			_controller->parentController(),
+			_peer);
+	});
+	object_ptr<Profile::FloatingIcon>(
+		post,
+		st::infoIconMediaStories,
+		st::infoSharedMediaButtonIconPosition)->show();
+	return wrap;
 }
 
 object_ptr<Ui::SlideWrap<>> InnerWidget::makeArchiveButton() {
@@ -858,7 +892,7 @@ void InnerWidget::refreshEmpty() {
 		&& albumId
 		&& (albumId != Data::kStoriesAlbumIdArchive)
 		&& _peer->canEditStories();
-	_albumEmpty = albumCanAdd;
+	_albumEmpty = albumCanAdd || (albumId == Data::kStoriesAlbumIdSaved);
 	if (albumCanAdd) {
 		auto empty = object_ptr<Ui::VerticalLayout>(this);
 		empty->add(

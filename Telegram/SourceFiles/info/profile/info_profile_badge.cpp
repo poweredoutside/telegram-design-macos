@@ -7,27 +7,30 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "info/profile/info_profile_badge.h"
 
+#include "data/stickers/data_custom_emoji.h"
+#include "core/core_telega_preferences.h"
 #include "data/data_changes.h"
 #include "data/data_emoji_statuses.h"
 #include "data/data_peer.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
-#include "data/stickers/data_custom_emoji.h"
-#include "info/profile/info_profile_values.h"
 #include "info/profile/info_profile_emoji_status_panel.h"
+#include "info/profile/info_profile_values.h"
+#include "lang/lang_instance.h"
 #include "lang/lang_keys.h"
+#include "main/main_session.h"
+#include "ui/text/text_custom_emoji.h"
 #include "ui/widgets/buttons.h"
 #include "ui/painter.h"
 #include "ui/power_saving.h"
-#include "ui/text/text_custom_emoji.h"
-#include "main/main_session.h"
+
 #include "styles/style_info.h"
 
 namespace Info::Profile {
 namespace {
 
 [[nodiscard]] bool HasPremiumClick(const Badge::Content &content) {
-	return content.badge == BadgeType::Premium
+	return (content.badge == BadgeType::Premium && !content.localPremium)
 		|| (content.badge == BadgeType::Verified && content.emojiStatusId);
 }
 
@@ -64,8 +67,9 @@ Ui::RpWidget *Badge::widget() const {
 
 void Badge::setContent(Content content) {
 	if (!(_allowed & content.badge)
-		|| (!_session->premiumBadgesShown()
-			&& content.badge == BadgeType::Premium)) {
+		|| (!content.localPremium
+			&& content.badge == BadgeType::Premium
+			&& !_session->premiumBadgesShown())) {
 		content.badge = BadgeType::None;
 	}
 	if (!(_allowed & content.badge)) {
@@ -89,7 +93,11 @@ void Badge::setContent(Content content) {
 		case BadgeType::BotVerified:
 			return tr::lng_sr_bot_verified_badge(tr::now);
 		case BadgeType::Premium:
-			if (_content.emojiStatusId) {
+			if (_content.localPremium) {
+				return Lang::GetInstance().id().startsWith(u"ru"_q)
+					? u"Локальный Telegram Premium"_q
+					: u"Local Telegram Premium"_q;
+			} else if (_content.emojiStatusId) {
 				return tr::lng_profile_bot_emoji_status_access(tr::now);
 			}
 			return tr::lng_premium_summary_title(tr::now);
@@ -278,13 +286,19 @@ rpl::producer<Badge::Content> BadgeContentForPeer(not_null<PeerData*> peer) {
 	const auto statusOnlyForPremium = peer->isUser();
 	return rpl::combine(
 		BadgeValue(peer),
-		ShownEmojiStatusIdValue(peer)
-	) | rpl::map([=](BadgeType badge, EmojiStatusId emojiStatusId) {
+		ShownEmojiStatusIdValue(peer),
+		(peer->isSelf()
+			? Core::Telega::DisplayValue(Core::Telega::DisplayOption::LocalPremium)
+			: rpl::single(false))
+	) | rpl::map([=](BadgeType badge, EmojiStatusId emojiStatusId, bool local) {
 		if (emojiStatusId.collectible && (badge == BadgeType::Verified)) {
 			return Badge::Content{ BadgeType::Premium, emojiStatusId };
 		}
 		if (badge == BadgeType::Verified) {
 			badge = BadgeType::None;
+		}
+		if (local && badge == BadgeType::None && !peer->isPremium()) {
+			return Badge::Content{ BadgeType::Premium, {}, true };
 		}
 		if (statusOnlyForPremium && badge != BadgeType::Premium) {
 			emojiStatusId = EmojiStatusId();

@@ -11,8 +11,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/timer.h"
 #include "base/weak_qptr.h"
 #include "ui/effects/animations.h"
-#include "ui/widgets/side_bar_button.h"
 #include "ui/widgets/scroll_area.h"
+#include "ui/widgets/side_bar_button.h"
 
 namespace Data {
 struct ChatFilterTitle;
@@ -22,6 +22,7 @@ namespace Ui {
 class VerticalLayout;
 class VerticalLayoutReorder;
 enum class FilterIcon : uchar;
+struct FilterTitleIcon;
 enum class ChatsFiltersTabsMode;
 class PopupMenu;
 template <typename Widget>
@@ -60,7 +61,8 @@ private:
 		Data::ChatFilterTitle title,
 		Ui::FilterIcon icon,
 		bool locked = false,
-		bool toBeginning = false);
+		bool toBeginning = false,
+		const Ui::FilterTitleIcon *titleIcon = nullptr);
 	void setupMainMenuIcon();
 	void showMenu(QPoint position, FilterId id);
 	void scrollToButton(not_null<Ui::RpWidget*> widget);
@@ -94,6 +96,7 @@ private:
 	bool _allChatsHidden = false;
 	bool _waitingSuggested = false;
 	int _activeIndicatorFrom = 0;
+	rpl::lifetime _titleIconsLifetime;
 
 	Api::RemoveComplexChatFilter _removeApi;
 

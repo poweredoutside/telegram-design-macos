@@ -8,13 +8,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "settings/sections/settings_advanced.h"
 #include "core/core_telega_preferences.h"
 
-#include "settings/settings_common_session.h"
-
 #include "api/api_global_privacy.h"
 #include "apiwrap.h"
-#include "base/call_delayed.h"
 #include "base/platform/base_platform_custom_app_icon.h"
 #include "base/platform/base_platform_info.h"
+#include "base/call_delayed.h"
 #include "base/screen_reader_state.h"
 #include "boxes/about_box.h"
 #include "boxes/auto_download_box.h"
@@ -40,13 +38,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mtproto/facade.h"
 #include "mtproto/mtp_instance.h"
 #include "platform/platform_specific.h"
-#include "settings/settings_builder.h"
+#include "settings/sections/settings_chat.h"
 #include "settings/sections/settings_local_storage.h"
 #include "settings/sections/settings_main.h"
-#include "settings/sections/settings_chat.h"
+#include "settings/sections/settings_privacy_security.h"
+#include "settings/settings_builder.h"
+#include "settings/settings_common_session.h"
 #include "settings/settings_experimental.h"
 #include "settings/settings_power_saving.h"
-#include "settings/sections/settings_privacy_security.h"
 #include "storage/localstorage.h"
 #include "storage/storage_domain.h"
 #include "tray.h"
@@ -54,35 +53,35 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/boxes/single_choice_box.h"
 #include "ui/gl/gl_detection.h"
 #include "ui/layers/generic_box.h"
-#include "ui/painter.h"
 #include "ui/platform/ui_platform_window.h"
-#include "ui/power_saving.h"
-#include "ui/rp_widget.h"
-#include "ui/screen_reader_mode.h"
 #include "ui/text/format_values.h"
-#include "ui/ui_utility.h"
-#include "ui/vertical_list.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/checkbox.h"
 #include "ui/widgets/labels.h"
 #include "ui/wrap/slide_wrap.h"
 #include "ui/wrap/vertical_layout.h"
+#include "ui/painter.h"
+#include "ui/power_saving.h"
+#include "ui/rp_widget.h"
+#include "ui/screen_reader_mode.h"
+#include "ui/ui_utility.h"
+#include "ui/vertical_list.h"
 #include "window/window_controller.h"
 #include "window/window_saved_windows.h"
 #include "window/window_session_controller.h"
+
 #include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
 #include "styles/style_settings.h"
 
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
 #include "base/platform/mac/base_confirm_quit.h"
-#endif // Q_OS_MAC
+#include "platform/mac/window_title_settings_mac.h"
+#endif // Q_OS_MACOS
 
-#ifndef TDESKTOP_DISABLE_SPELLCHECK
 #include "boxes/dictionaries_manager.h"
 #include "chat_helpers/spellchecker_common.h"
 #include "spellcheck/platform/platform_spellcheck.h"
-#endif // !TDESKTOP_DISABLE_SPELLCHECK
 
 #include <ksandbox.h>
 
@@ -91,12 +90,12 @@ namespace {
 
 using namespace Builder;
 
-#if defined Q_OS_MAC && !defined OS_MAC_STORE
+#if defined Q_OS_MACOS && !defined OS_MAC_STORE
 [[nodiscard]] const QImage &IconMacRound() {
 	static const auto result = QImage(u":/gui/art/icon_round512@2x.png"_q);
 	return result;
 }
-#endif // Q_OS_MAC && !OS_MAC_STORE
+#endif // Q_OS_MACOS && !OS_MAC_STORE
 
 void BuildConnectionRow(SectionBuilder &builder) {
 	const auto controller = builder.controller();
@@ -350,6 +349,37 @@ void BuildAutoDownloadSection(SectionBuilder &builder) {
 	}
 }
 
+void BindTitleChatNameCheckbox(not_null<Ui::Checkbox*> checkbox) {
+	const auto settings = &Core::App().settings();
+	settings->windowTitleContentChanges(
+	) | rpl::on_next([=](Core::WindowTitleContent content) {
+		checkbox->setChecked(
+			!content.hideChatName,
+			Ui::Checkbox::NotifyAboutChange::DontNotify);
+	}, checkbox->lifetime());
+	checkbox->checkedChanges() | rpl::on_next([=](bool checked) {
+		auto updated = settings->windowTitleContent();
+		if (checked == updated.hideChatName) {
+			updated.hideChatName = !checked;
+			settings->setWindowTitleContent(updated);
+			Core::App().saveSettingsDelayed();
+		}
+	}, checkbox->lifetime());
+}
+
+#ifdef Q_OS_MACOS
+void BindTitleChatIconCheckbox(not_null<Ui::Checkbox*> checkbox) {
+	Platform::WindowTitleCustomizationChanges() | rpl::on_next([=] {
+		checkbox->setChecked(
+			Platform::WindowTitleChatIconShown(),
+			Ui::Checkbox::NotifyAboutChange::DontNotify);
+	}, checkbox->lifetime());
+	checkbox->checkedChanges() | rpl::on_next([](bool checked) {
+		Platform::SetWindowTitleChatIconShown(checked);
+	}, checkbox->lifetime());
+}
+#endif // Q_OS_MACOS
+
 void BuildWindowTitleSection(SectionBuilder &builder) {
 	const auto settings = &Core::App().settings();
 
@@ -373,16 +403,19 @@ void BuildWindowTitleSection(SectionBuilder &builder) {
 			.keywords = { u"title"_q, u"chat"_q, u"name"_q },
 		});
 		if (showChatName) {
-			showChatName->checkedChanges(
-			) | rpl::filter([=](bool checked) {
-				return (checked == content().hideChatName);
-			}) | rpl::on_next([=](bool checked) {
-				auto updated = content();
-				updated.hideChatName = !checked;
-				settings->setWindowTitleContent(updated);
-				Core::App().saveSettingsDelayed();
-			}, showChatName->lifetime());
+			BindTitleChatNameCheckbox(showChatName);
 		}
+
+#ifdef Q_OS_MACOS
+		if (const auto icon = builder.addCheckbox({
+			.id = u"advanced/title_chat_icon"_q,
+			.title = tr::lng_settings_title_chat_icon(),
+			.checked = Platform::WindowTitleChatIconShown(),
+			.keywords = { u"title"_q, u"chat"_q, u"icon"_q, u"photo"_q },
+		})) {
+			BindTitleChatIconCheckbox(icon);
+		}
+#endif // Q_OS_MACOS
 
 		const auto showAccountName = (Core::App().domain().accountsAuthedCount() > 1)
 			? builder.addCheckbox({
@@ -447,7 +480,7 @@ void BuildWindowTitleSection(SectionBuilder &builder) {
 
 }
 
-#if !defined Q_OS_WIN && !defined Q_OS_MAC
+#if !defined Q_OS_WIN && !defined Q_OS_MACOS
 void BuildWindowCloseBehaviorSection(SectionBuilder &builder) {
 	using Behavior = Core::Settings::CloseBehavior;
 
@@ -509,7 +542,7 @@ void BuildWindowCloseBehaviorSection(SectionBuilder &builder) {
 		builder.addSkip();
 	}, std::move(shown));
 }
-#endif // !Q_OS_WIN && !Q_OS_MAC
+#endif // !Q_OS_WIN && !Q_OS_MACOS
 
 void BuildSystemIntegrationSection(SectionBuilder &builder) {
 	const auto controller = builder.controller();
@@ -681,7 +714,7 @@ void BuildSystemIntegrationSection(SectionBuilder &builder) {
 			}, roundIcon->lifetime());
 		}
 	#endif // OS_MAC_STORE
-	#elif defined Q_OS_WIN // Q_OS_MAC
+	#elif defined Q_OS_WIN // Q_OS_MACOS
 		using Behavior = Core::Settings::CloseBehavior;
 
 		const auto container = builder.container();
@@ -1000,7 +1033,6 @@ void BuildPerformanceSection(SectionBuilder &builder) {
 }
 
 void BuildSpellcheckerSection(SectionBuilder &builder) {
-#ifndef TDESKTOP_DISABLE_SPELLCHECK
 	const auto controller = builder.controller();
 	const auto session = builder.session();
 	const auto settings = &Core::App().settings();
@@ -1068,7 +1100,6 @@ void BuildSpellcheckerSection(SectionBuilder &builder) {
 	}
 
 	builder.addSkip();
-#endif // !TDESKTOP_DISABLE_SPELLCHECK
 }
 
 void ShowDownloadProgress(
@@ -1324,7 +1355,7 @@ const auto kMeta = BuildHelper({
 		BuildAutoDownloadSection(builder);
 	}
 	BuildWindowTitleSection(builder);
-#if !defined Q_OS_WIN && !defined Q_OS_MAC
+#if !defined Q_OS_WIN && !defined Q_OS_MACOS
 	BuildWindowCloseBehaviorSection(builder);
 #endif
 	BuildSystemIntegrationSection(builder);
@@ -1538,15 +1569,14 @@ void SetupWindowTitleContent(
 		const auto showChatName = addCheckbox(
 			tr::lng_settings_title_chat_name(),
 			!content().hideChatName);
-		showChatName->checkedChanges(
-		) | rpl::filter([=](bool checked) {
-			return (checked == content().hideChatName);
-		}) | rpl::on_next([=](bool checked) {
-			auto updated = content();
-			updated.hideChatName = !checked;
-			settings->setWindowTitleContent(updated);
-			Core::App().saveSettingsDelayed();
-		}, showChatName->lifetime());
+		BindTitleChatNameCheckbox(showChatName);
+
+#ifdef Q_OS_MACOS
+		const auto showChatIcon = addCheckbox(
+			tr::lng_settings_title_chat_icon(),
+			Platform::WindowTitleChatIconShown());
+		BindTitleChatIconCheckbox(showChatIcon);
+#endif // Q_OS_MACOS
 
 		if (Core::App().domain().accountsAuthedCount() > 1) {
 			const auto showAccountName = addCheckbox(
@@ -1704,7 +1734,7 @@ void SetupSystemIntegrationContent(
 		}
 	}
 
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
 	const auto warnBeforeQuit = addCheckbox(
 		tr::lng_settings_mac_warn_before_quit(
 			lt_text,
@@ -1742,7 +1772,7 @@ void SetupSystemIntegrationContent(
 		Core::App().saveSettings();
 	}, roundIcon->lifetime());
 #endif // OS_MAC_STORE
-#elif defined Q_OS_WIN // Q_OS_MAC
+#elif defined Q_OS_WIN // Q_OS_MACOS
 	using Behavior = Core::Settings::CloseBehavior;
 	const auto closeToTaskbar = addSlidingCheckbox(
 		tr::lng_settings_close_to_taskbar(),
@@ -1766,7 +1796,7 @@ void SetupSystemIntegrationContent(
 		settings->setCloseBehavior(value);
 		Local::writeSettings();
 	}, closeToTaskbar->lifetime());
-#endif // Q_OS_MAC || Q_OS_WIN
+#endif // Q_OS_MACOS || Q_OS_WIN
 
 	if (Platform::AutostartSupported() && controller) {
 		const auto minimizedToggled = [=] {

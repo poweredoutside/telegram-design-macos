@@ -7,14 +7,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "storage/storage_domain.h"
 
-#include "core/version.h"
-#include "storage/details/storage_file_utilities.h"
-#include "storage/serialize_common.h"
-#include "mtproto/mtproto_config.h"
-#include "main/main_domain.h"
-#include "main/main_account.h"
 #include "base/openssl_help.h"
 #include "base/random.h"
+#include "core/version.h"
+#include "main/main_account.h"
+#include "main/main_domain.h"
+#include "mtproto/mtproto_config.h"
+#include "storage/details/storage_file_utilities.h"
+#include "storage/serialize_common.h"
 #include "tgw/tgw_storage.h"
 
 namespace Storage {
@@ -627,7 +627,9 @@ Domain::StartModernResult Domain::startModern(
 	LOG(("App Info: reading encrypted info..."));
 	auto count = qint32();
 	info.stream >> count;
-	if (count <= 0 || count > Main::Domain::kPremiumMaxAccounts) {
+	if (!CheckStreamStatus(info.stream)
+		|| count <= 0
+		|| count > info.buffer.bytesAvailable() / qsizetype(sizeof(qint32))) {
 		LOG(("App Error: bad accounts count: %1").arg(count));
 		return StartModernResult::Failed;
 	}
@@ -640,9 +642,7 @@ Domain::StartModernResult Domain::startModern(
 	for (auto i = 0; i != count; ++i) {
 		auto index = qint32();
 		info.stream >> index;
-		if (index >= 0
-			&& index < Main::Domain::kPremiumMaxAccounts
-			&& tried.emplace(index).second) {
+		if (index >= 0 && tried.emplace(index).second) {
 			auto account = std::make_unique<Main::Account>(
 				_owner,
 				_dataName,
@@ -692,7 +692,7 @@ QByteArray Domain::prepareAccountsInfo() const {
 	Expects(_localKey != nullptr);
 
 	const auto &list = _owner->accounts();
-	auto keySize = sizeof(qint32) + sizeof(qint32) * list.size();
+	const auto keySize = sizeof(qint32) * (list.size() + 2);
 
 	EncryptedDescriptor info(keySize);
 	info.stream << qint32(list.size());

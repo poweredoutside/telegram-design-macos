@@ -95,6 +95,7 @@ Type: dirifempty; Name: "{userprograms}\{#LegacyAppName}"; Check: UpgradingLegac
 [Files]
 Source: "{#PayloadDir}\Telegram.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\Updater.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PayloadDir}\modules\x64\TelegramWidgetHelper.exe"; DestDir: "{app}\modules\x64"; Flags: ignoreversion
 Source: "{#PayloadDir}\modules\x64\d3d\d3dcompiler_47.dll"; DestDir: "{app}\modules\x64\d3d"; Flags: ignoreversion
 Source: "..\Resources\winrc\tgwsproxy-license.txt"; DestDir: "{app}"; DestName: "TgWsProxy-LICENSE.txt"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion

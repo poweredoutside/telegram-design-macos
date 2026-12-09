@@ -7,16 +7,18 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/view/history_view_transcribe_button.h"
 
+#include "api/api_transcribes.h"
+#include "apiwrap.h"
 #include "base/unixtime.h"
 #include "boxes/premium_preview_box.h"
 #include "core/click_handler_types.h" // ClickHandlerContext
-#include "history/history.h"
-#include "history/history_item.h"
 #include "data/data_document.h"
 #include "data/data_session.h"
-#include "main/main_session.h"
+#include "history/history.h"
+#include "history/history_item.h"
 #include "lang/lang_instance.h"
 #include "lang/lang_keys.h"
+#include "main/main_session.h"
 #include "settings/sections/settings_premium.h"
 #include "ui/boxes/confirm_box.h"
 #include "ui/chat/chat_style.h"
@@ -25,10 +27,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/painter.h"
 #include "ui/rect.h"
 #include "api/api_gemini_chat.h"
-#include "api/api_transcribes.h"
-#include "apiwrap.h"
-#include "styles/style_chat.h"
 #include "window/window_session_controller.h"
+
+#include "styles/style_chat.h"
 
 namespace HistoryView {
 namespace {
@@ -65,6 +66,7 @@ void ClipPainterForLock(QPainter &p, bool roundview, const QRect &r) {
 		return transcribes->summary(item).premiumRequired;
 	}
 	if (Api::Transcribes::geminiVoiceAvailable(item)
+		|| transcribes->onDevice(item)
 		|| transcribes->freeFor(item)
 		|| transcribes->trialsCount()) {
 		return false;
@@ -463,8 +465,9 @@ ClickHandlerPtr TranscribeButton::link() {
 			}
 			return;
 		}
-		if (session->premium()) {
-			auto &transcribes = session->api().transcribes();
+		auto &transcribes = session->api().transcribes();
+		if (session->premium()
+			|| (!summarize && transcribes.onDevice(item))) {
 			return summarize
 				? transcribes.toggleSummary(item)
 				: transcribes.toggle(item);

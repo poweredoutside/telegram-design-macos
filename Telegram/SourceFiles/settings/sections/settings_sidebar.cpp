@@ -537,19 +537,13 @@ Sidebar::Sidebar(
 		object_ptr<Ui::SlideWrap<SidebarAction>>(
 			content, object_ptr<SidebarAction>(content,
 				tr::lng_menu_add_account(), &st::macSettingsAddAccount)));
-	auto accountChanges = rpl::single(rpl::empty) | rpl::then(
-		rpl::merge(controller->session().domain().accountsChanges(),
-			controller->session().domain().maxAccountsChanges()
-				| rpl::map([] { return rpl::empty; })));
-	auto canAddAccount = std::move(accountChanges) | rpl::map([=] {
-		const auto &domain = controller->session().domain();
-		return !controller->session().supportMode()
-			&& domain.accounts().size() < domain.maxAccounts();
-	});
-	addAccount->toggleOn(rpl::combine(query->value(), std::move(canAddAccount))
-		| rpl::map([](const QString &text, bool allowed) {
-			return text.isEmpty() && allowed;
+	if (controller->session().supportMode()) {
+		addAccount->toggle(false, anim::type::instant);
+	} else {
+		addAccount->toggleOn(query->value() | rpl::map([](const QString &text) {
+			return text.isEmpty();
 		}), anim::type::instant);
+	}
 	addAccount->entity()->setClickedCallback([=] {
 		controller->window().preventOrInvoke([=] {
 			Core::App().setActivePrimaryWindow(&controller->window());

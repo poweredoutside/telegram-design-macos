@@ -7,12 +7,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/view/controls/history_view_voice_record_button.h"
 
+#include "history/view/controls/voice_record/bubble.h"
+#include "lang/lang_keys.h"
 #include "core/core_telega_preferences.h"
 #include "lottie/lottie_icon.h"
 #include "ui/paint/blobs.h"
 #include "ui/painter.h"
+
 #include "styles/style_chat_helpers.h"
-#include "lang/lang_keys.h"
 
 #include <QtMath>
 
@@ -35,7 +37,7 @@ constexpr auto kRoundIconIndex = 1;
 auto Blobs() {
 	return std::vector<Ui::Paint::Blobs::BlobData>{
 		{
-			.segmentsCount = 9,
+			.segmentsCount = kRecordMinorSegments,
 			.minScale = 0.605229,
 			.minRadius = (float)st::historyRecordMinorBlobMinRadius,
 			.maxRadius = (float)st::historyRecordMinorBlobMaxRadius,
@@ -44,7 +46,7 @@ auto Blobs() {
 			.maxSpeed = kBlobMaxSpeed,
 		},
 		{
-			.segmentsCount = 12,
+			.segmentsCount = kRecordMajorSegments,
 			.minScale = 0.553943,
 			.minRadius = (float)st::historyRecordMajorBlobMinRadius,
 			.maxRadius = (float)st::historyRecordMajorBlobMaxRadius,
@@ -57,14 +59,18 @@ auto Blobs() {
 
 } // namespace
 
+std::unique_ptr<Ui::Paint::Blobs> MakeVoiceRecordBlobs(float maxLevel) {
+	return std::make_unique<Ui::Paint::Blobs>(
+		Blobs(),
+		kLevelDuration,
+		maxLevel);
+}
+
 VoiceRecordButton::VoiceRecordButton(
 	not_null<Ui::RpWidget*> parent,
 	const style::RecordBar &st)
 : AbstractButton(parent)
-, _blobs(std::make_unique<Ui::Paint::Blobs>(
-	Blobs(),
-	kLevelDuration,
-	kMaxLevel))
+, _blobs(MakeVoiceRecordBlobs(kMaxLevel))
 , _center(Core::Telega::UseMacOSStyle()
 	? st::historySendSize.width() / 2
 	: _blobs->maxRadius()) {
@@ -79,7 +85,69 @@ void VoiceRecordButton::requestPaintLevel(quint16 level) {
 		 return;
 	}
 	_blobs->setLevel(level);
-	update();
+}
+
+float64 VoiceRecordButton::currentLevel() const {
+	return _blobs->currentLevel();
+}
+
+RecordBubbleFrame VoiceRecordButton::bubbleFrame() const {
+	const auto show = _showProgress.current();
+	const auto hidden = _blobsHideLastTime
+		? std::clamp(
+			(crl::now() - _blobsHideLastTime)
+				/ float64(kBlobsScaleEnterDuration),
+			0.,
+			1.)
+		: 0.;
+	const auto min = st::historyRecordMainBlobMinRadius;
+	const auto max = st::historyRecordMainBlobMaxRadius;
+	return {
+		.color = anim::color(
+			st::historyRecordVoiceFgInactive,
+			st::historyRecordVoiceFgActive,
+			_colorProgress),
+		.outerScale = float(show * (1. - hidden)),
+		.radius = float((min + (max - min) * currentLevel()) * show),
+		.center = float(_center),
+		.iconRadius = float(min),
+	};
+}
+
+void VoiceRecordButton::refreshBubble(bool iconChanged) {
+	const auto eligible = !_overlayFailed
+		&& !Core::Telega::UseMacOSStyle()
+		&& !_unigramVoice
+		&& isVisible()
+		&& _showProgress.current() == 1.
+		&& !_blobsHideLastTime
+		&& bubbleFrame().color.alpha() == 255
+		&& CanShowRecordBubbleOverlay(this);
+	if (eligible && !_overlay) {
+		const auto failed = [=] {
+			crl::on_main(this, [=] {
+				_overlayFailed = true;
+				refreshBubble(true);
+			});
+		};
+		_overlay = CreateRecordBubbleOverlay(
+			this,
+			*_blobs,
+			[=] { return bubbleFrame(); },
+			failed);
+	}
+	const auto show = eligible && (_overlay != nullptr);
+	if (show != _overlayShown) {
+		_overlayShown = show;
+		_overlay->rpWidget()->setVisible(show);
+		iconChanged = true;
+	}
+	if (show) {
+		_overlay->rpWidget()->update();
+	}
+	if (!show || iconChanged) {
+		update();
+	}
 }
 
 void VoiceRecordButton::setUnigramVoice(bool unigram) {
@@ -99,63 +167,44 @@ void VoiceRecordButton::init() {
 			_blobs->setLevel(0.);
 		}
 		_blobsHideLastTime = hide ? crl::now() : 0;
+		if (hide && _overlayShown) {
+			refreshBubble(true);
+		}
 		if (!hide && !_animation.animating() && isVisible()) {
 			_animation.start();
 		}
 	}, lifetime());
 
 	const auto mac = Core::Telega::UseMacOSStyle();
-	const auto &mainRadiusMin = st::historyRecordMainBlobMinRadius;
-	const auto mainRadiusDiff = st::historyRecordMainBlobMaxRadius
-		- mainRadiusMin;
 	paintRequest(
 	) | rpl::on_next([=](const QRect &clip) {
 		auto p = QPainter(this);
-
-		const auto hideProgress = _blobsHideLastTime
-			? 1. - std::clamp(
-				((crl::now() - _blobsHideLastTime)
-					/ (float64)kBlobsScaleEnterDuration),
-				0.,
-				1.)
-			: 1.;
 		const auto showProgress = _showProgress.current();
 		const auto complete = (showProgress == 1.);
-
 		p.translate(_center, _center);
-		PainterHighQualityEnabler hq(p);
+		auto hq = PainterHighQualityEnabler(p);
 		const auto unigramSend = _unigramVoice && (*currentState == Type::Send);
-		const auto brush = QBrush(unigramSend
-			? st::historySendIconFg->c
-			: anim::color(st::historyRecordVoiceFgInactive,
-				st::historyRecordVoiceFgActive, _colorProgress));
-		const auto radius = (mac
-			? MacRecordRadius()
-			: unigramSend
-			? style::ConvertScale(35)
-			: mainRadiusMin + mainRadiusDiff * _blobs->currentLevel())
-			* showProgress;
-
-		p.setPen(Qt::NoPen);
-		if (mac) {
-			auto halo = brush.color();
-			halo.setAlphaF(.20 * showProgress);
-			p.setBrush(halo);
-			const auto outer = radius
-				+ (_center - MacRecordRadius() - 1)
-				* _blobs->currentLevel() * showProgress;
-			p.drawEllipse(QPointF(), outer, outer);
-		} else if (unigramSend) {
-			auto halo = brush.color();
-			halo.setAlphaF(.26 * showProgress);
-			p.setBrush(halo);
-			const auto outerRadius = radius + style::ConvertScale(7) * showProgress;
-			p.drawEllipse(QPointF(), outerRadius, outerRadius);
+		if (!mac && !unigramSend) {
+			PaintRecordBubble(p, *_blobs, bubbleFrame(), _overlayShown);
 		} else {
-			_blobs->paint(p, brush, showProgress * hideProgress);
+			const auto brush = QBrush(unigramSend
+				? st::historySendIconFg->c
+				: anim::color(st::historyRecordVoiceFgInactive,
+					st::historyRecordVoiceFgActive, _colorProgress));
+			const auto radius = (mac ? MacRecordRadius() : style::ConvertScale(35))
+				* showProgress;
+			const auto outer = mac
+				? radius + (_center - MacRecordRadius() - 1)
+					* _blobs->currentLevel() * showProgress
+				: radius + style::ConvertScale(7) * showProgress;
+			auto halo = brush.color();
+			halo.setAlphaF((mac ? .20 : .26) * showProgress);
+			p.setPen(Qt::NoPen);
+			p.setBrush(halo);
+			p.drawEllipse(QPointF(), outer, outer);
+			p.setBrush(brush);
+			p.drawEllipse(QPointF(), radius, radius);
 		}
-		p.setBrush(brush);
-		p.drawEllipse(QPointF(), radius, radius);
 
 		if (!complete) {
 			p.setOpacity(showProgress);
@@ -207,6 +256,7 @@ void VoiceRecordButton::init() {
 			update();
 		}
 		_lastUpdateTime = now;
+		refreshBubble(false);
 		return true;
 	});
 
@@ -219,6 +269,9 @@ void VoiceRecordButton::init() {
 		setMouseTracking(show);
 		if (!show) {
 			_animation.stop();
+			if (_overlayShown) {
+				refreshBubble(true);
+			}
 			_showProgress = 0.;
 			_blobs->resetLevel();
 			_state = Type::Record;
@@ -237,6 +290,12 @@ void VoiceRecordButton::init() {
 
 	_state.changes(
 	) | rpl::on_next([=](Type newState) {
+		if (_showProgress.current() == 0.) {
+			_stateChangedAnimation.stop();
+			*currentState = newState;
+			update();
+			return;
+		}
 		const auto to = 1.;
 		auto callback = [=](float64 value) {
 			if (value >= (to * .5)) {
@@ -304,7 +363,7 @@ bool VoiceRecordButton::inCircle(const QPoint &localPos) const {
 
 void VoiceRecordButton::requestPaintProgress(float64 progress) {
 	_showProgress = progress;
-	update();
+	refreshBubble(true);
 }
 
 void VoiceRecordButton::requestPaintColor(float64 progress) {
@@ -312,7 +371,7 @@ void VoiceRecordButton::requestPaintColor(float64 progress) {
 		return;
 	}
 	_colorProgress = progress;
-	update();
+	refreshBubble(true);
 }
 
 void VoiceRecordButton::setType(Type state) {

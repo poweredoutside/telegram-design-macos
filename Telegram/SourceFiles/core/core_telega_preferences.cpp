@@ -247,6 +247,12 @@ std::pair<const char*, rpl::variable<bool>*> DisplaySetting(
 	case DisplayOption::SetOfflineAfterSending:
 		return DisplaySetting<DisplayOption::SetOfflineAfterSending>(
 			"telega.privacy.offline-after-sending");
+	case DisplayOption::SendVideoAsRound:
+		return DisplaySetting<DisplayOption::SendVideoAsRound>(
+			"telega.messages.send-video-as-round");
+	case DisplayOption::LocalPremium:
+		return DisplaySetting<DisplayOption::LocalPremium>(
+			"telega.appearance.local-premium");
 	case DisplayOption::HideSponsoredMessages:
 		return DisplaySetting<DisplayOption::HideSponsoredMessages>(
 			"telega.appearance.hide-sponsored-messages");

@@ -5,11 +5,11 @@
 
 ## Скачать установщик
 
-[Скачать Telega Desktop 1.0.6 x64 RELEASE для Windows](https://github.com/poweredoutside/telegram-design-macos/releases/download/v1.0.6/Telega-Desktop-Setup-x64.exe)
+[Скачать Telega Desktop 1.0.7 x64 RELEASE для Windows](https://github.com/poweredoutside/telegram-design-macos/releases/download/v1.0.7/Telega-Desktop-Setup-x64.exe)
 
 [Страница релизов и контрольные суммы](https://github.com/poweredoutside/telegram-design-macos/releases)
 
-Текущая версия — **Telega Desktop 1.0.6 x64 RELEASE** для Windows 10 версии 1809 и новее и Windows 11.
+Текущая версия — **Telega Desktop 1.0.7 x64 RELEASE** для Windows 10 версии 1809 и новее и Windows 11.
 Установщик не подписан сертификатом Windows, поэтому система может показать предупреждение о неизвестном издателе.
 
 Установите приложение в отдельную папку, предложенную установщиком, и войдите в свой аккаунт.
@@ -32,7 +32,7 @@
 - ИИ-чат с Gemini, OpenAI, Claude и Perplexity. [Справка по настройкам](docs/telega-settings.md).
 - Живые обои, свои иконки приложения и локальное сохранение сообщений.
 
-[Полный список изменений 1.0.6](docs/releases/1.0.6.md) · [Изменения 1.0.5](docs/releases/1.0.5.md) · [Изменения 1.0.4](docs/releases/1.0.4.md) · [Изменения 1.0.3](docs/releases/1.0.3.md).
+[Полный список изменений 1.0.7](docs/releases/1.0.7.md) · [Изменения 1.0.6](docs/releases/1.0.6.md) · [Изменения 1.0.5](docs/releases/1.0.5.md) · [Изменения 1.0.4](docs/releases/1.0.4.md) · [Изменения 1.0.3](docs/releases/1.0.3.md).
 
 Это адаптация интерфейса Telegram Desktop для Windows; полное визуальное и функциональное совпадение с нативным macOS-клиентом не заявляется.
 
@@ -53,8 +53,8 @@ git -C Telegram/lib_webview apply ../build/patches/telega-lib-webview-msvc.diff
 git -C cmake apply ../Telegram/build/patches/telega-cmake-qt-windows.diff
 ```
 `Telegram/lib_ui` включён непосредственно в этот репозиторий, потому что содержит изменения заголовка окна для этого оформления.
-Его основа — `desktop-app/lib_ui`, коммит `caaa3f1eb20bab7ef838c6aea35db2397e8f3f07`.
-Основа основного дерева — `telegramdesktop/tdesktop`, коммит `bf4f714036f21c750d535dab199c811b3f9bfdd4` (7.4.4).
+Его основа — `desktop-app/lib_ui`, коммит `8d99d9802b75d615edd0a0a2095cd8b3fd664695`.
+Основа основного дерева — `telegramdesktop/tdesktop`, коммит `ba156448df18114601c1ede75cfc7a654a553ed1` (7.5.1).
 
 ## Сборка
 

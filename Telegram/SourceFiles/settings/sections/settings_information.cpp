@@ -7,70 +7,69 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "settings/sections/settings_information.h"
 
-#include "settings/sections/settings_main.h"
-#include "settings/settings_builder.h"
-#include "settings/settings_common_session.h"
-#include "settings/business/settings_chatbots.h"
-#include "ui/wrap/vertical_layout.h"
-#include "ui/wrap/vertical_layout_reorder.h"
-#include "ui/wrap/padding_wrap.h"
-#include "ui/wrap/slide_wrap.h"
-#include "ui/widgets/labels.h"
-#include "ui/widgets/buttons.h"
-#include "ui/widgets/fields/input_field.h"
-#include "ui/widgets/popup_menu.h"
-#include "ui/widgets/box_content_divider.h"
-#include "ui/widgets/menu/menu_add_action_callback_factory.h"
-#include "ui/boxes/confirm_box.h"
-#include "ui/controls/button_context_menu.h"
-#include "ui/controls/userpic_button.h"
-#include "ui/new_badges.h"
-#include "ui/text/text_utilities.h"
-#include "ui/delayed_activation.h"
-#include "ui/painter.h"
-#include "ui/vertical_list.h"
-#include "ui/unread_badge_paint.h"
-#include "ui/ui_utility.h"
-#include "core/application.h"
-#include "core/click_handler_types.h"
-#include "core/core_settings.h"
-#include "chat_helpers/emoji_suggestions_widget.h"
-#include "boxes/add_contact_box.h"
-#include "boxes/premium_limits_box.h"
-#include "boxes/username_box.h"
-#include "boxes/peers/edit_peer_color_box.h"
-#include "data/business/data_business_chatbots.h"
-#include "data/data_session.h"
-#include "data/data_user.h"
-#include "data/data_peer_values.h"
-#include "data/data_changes.h"
-#include "data/data_channel.h"
-#include "data/data_premium_limits.h"
-#include "info/profile/info_profile_values.h"
-#include "info/profile/info_profile_badge.h"
-#include "info/profile/info_profile_phone_menu.h"
-#include "lang/lang_keys.h"
-#include "menu/menu_mark_as_read.h"
-#include "main/main_account.h"
-#include "main/main_session.h"
-#include "main/main_session_settings.h"
-#include "main/main_domain.h"
-#include "mtproto/mtproto_dc_options.h"
-#include "window/window_session_controller.h"
-#include "window/window_controller.h"
-#include "window/window_peer_menu.h"
-#include "apiwrap.h"
 #include "api/api_peer_photo.h"
 #include "api/api_user_names.h"
 #include "api/api_user_privacy.h"
+#include "apiwrap.h"
 #include "base/call_delayed.h"
 #include "base/options.h"
-#include "base/unixtime.h"
 #include "base/random.h"
+#include "base/unixtime.h"
+#include "boxes/peers/edit_peer_color_box.h"
+#include "boxes/add_contact_box.h"
+#include "boxes/username_box.h"
+#include "chat_helpers/emoji_suggestions_widget.h"
+#include "core/application.h"
+#include "core/click_handler_types.h"
+#include "core/core_settings.h"
+#include "data/business/data_business_chatbots.h"
+#include "data/data_changes.h"
+#include "data/data_channel.h"
+#include "data/data_peer_values.h"
+#include "data/data_premium_limits.h"
+#include "data/data_session.h"
+#include "data/data_user.h"
+#include "info/profile/info_profile_badge.h"
+#include "info/profile/info_profile_phone_menu.h"
+#include "info/profile/info_profile_values.h"
+#include "lang/lang_keys.h"
+#include "main/main_account.h"
+#include "main/main_session_settings.h"
+#include "main/main_domain.h"
+#include "main/main_session.h"
+#include "menu/menu_mark_as_read.h"
+#include "mtproto/mtproto_dc_options.h"
+#include "settings/business/settings_chatbots.h"
+#include "settings/sections/settings_main.h"
+#include "settings/settings_builder.h"
+#include "settings/settings_common_session.h"
+#include "ui/boxes/confirm_box.h"
+#include "ui/controls/button_context_menu.h"
+#include "ui/controls/userpic_button.h"
+#include "ui/text/text_utilities.h"
+#include "ui/widgets/fields/input_field.h"
+#include "ui/widgets/menu/menu_add_action_callback_factory.h"
+#include "ui/widgets/box_content_divider.h"
+#include "ui/widgets/buttons.h"
+#include "ui/widgets/labels.h"
+#include "ui/widgets/popup_menu.h"
+#include "ui/wrap/padding_wrap.h"
+#include "ui/wrap/slide_wrap.h"
+#include "ui/wrap/vertical_layout.h"
+#include "ui/wrap/vertical_layout_reorder.h"
+#include "ui/delayed_activation.h"
+#include "ui/painter.h"
+#include "ui/ui_utility.h"
+#include "ui/unread_badge_paint.h"
+#include "ui/vertical_list.h"
+#include "window/window_controller.h"
+#include "window/window_logout_box.h"
+#include "window/window_peer_menu.h"
+#include "window/window_session_controller.h"
+
 #include "styles/style_chat.h" // popupMenuExpandedSeparator
-#include "styles/style_layers.h"
-#include "styles/style_settings.h"
 #include "styles/style_menu_icons.h"
+#include "styles/style_settings.h"
 #include "styles/style_window.h"
 
 #include <QtGui/QGuiApplication>
@@ -507,10 +506,9 @@ void SetupChatAutomation(
 	});
 
 	const auto &st = st::settingsButton;
-	auto title = tr::lng_settings_chat_automation_label();
 	const auto button = AddButtonWithLabel(
 		container,
-		rpl::duplicate(title),
+		tr::lng_settings_chat_automation_label(),
 		std::move(label),
 		st,
 		{ &st::settingsIconChatAutomation });
@@ -518,8 +516,6 @@ void SetupChatAutomation(
 	button->setClickedCallback([=] {
 		controller->showSettings(Settings::ChatbotsId());
 	});
-
-	Ui::NewBadge::AddAfterButtonText(button, std::move(title), st);
 
 	if (targets) {
 		targets->chatAutomation = button;
@@ -823,8 +819,7 @@ void SetupAccountsWrap(
 		QWidget *parent,
 		not_null<Window::SessionController*> window,
 		not_null<::Main::Account*> account,
-		Fn<void(Qt::KeyboardModifiers)> callback,
-		bool locked) {
+		Fn<void(Qt::KeyboardModifiers)> callback) {
 	const auto active = (account == &window->session().account());
 	const auto session = &account->session();
 	const auto user = session->user();
@@ -931,34 +926,20 @@ void SetupAccountsWrap(
 			}, &st::menuIconCopy);
 		}
 
-		if (!locked) {
-			if (!isActive) {
-				addAction(tr::lng_menu_activate(tr::now), [=] {
-					callback({});
-				}, &st::menuIconProfile);
-			}
-			MarkAsReadMenu::AddAllChatsAction(
-				session,
-				window->uiShow(),
-				addAction);
+		if (!isActive) {
+			addAction(tr::lng_menu_activate(tr::now), [=] {
+				callback({});
+			}, &st::menuIconProfile);
 		}
+		MarkAsReadMenu::AddAllChatsAction(
+			session,
+			window->uiShow(),
+			addAction);
 
 		if (!isActive) {
-			auto logoutCallback = [=] {
-				const auto callback = [=](Fn<void()> &&close) {
-					close();
-					Core::App().logoutWithChecks(&session->account());
-				};
-				window->show(
-					Ui::MakeConfirmBox({
-						.text = Window::LogoutConfirmationText(
-							&session->account()),
-						.confirmed = crl::guard(session, callback),
-						.confirmText = tr::lng_settings_logout(),
-						.confirmStyle = &st::attentionBoxButton,
-					}),
-					Ui::LayerOption::CloseOther);
-			};
+			auto logoutCallback = crl::guard(session, [=] {
+				Window::ShowLogoutOptions(&window->window(), session);
+			});
 			addAction({
 				.text = tr::lng_settings_logout(tr::now),
 				.handler = std::move(logoutCallback),
@@ -1028,16 +1009,7 @@ void AccountsList::setup() {
 		}
 		rebuild();
 	}, _outer->lifetime());
-
-	Core::App().domain().maxAccountsChanges(
-	) | rpl::on_next([=] {
-		for (auto i = _watched.begin(); i != _watched.end(); i++) {
-			i->second = nullptr;
-		}
-		rebuild();
-	}, _outer->lifetime());
 }
-
 
 not_null<Ui::SlideWrap<Ui::SettingsButton>*> AccountsList::setupAdd() {
 	const auto result = _outer->add(
@@ -1059,18 +1031,7 @@ not_null<Ui::SlideWrap<Ui::SettingsButton>*> AccountsList::setupAdd() {
 		auto &domain = _controller->session().domain();
 		domain.removeRedundantAccounts();
 
-		auto found = false;
-		for (const auto &[index, account] : domain.accounts()) {
-			const auto raw = account.get();
-			if (!raw->sessionExists()
-				&& raw->mtp().environment() == environment) {
-				found = true;
-			}
-		}
-		if (!found && domain.accounts().size() >= domain.maxAccounts()) {
-			_controller->show(
-				Box(AccountsLimitBox, &_controller->session()));
-		} else if (newWindow) {
+		if (newWindow) {
 			domain.addActivated(environment, true);
 		} else {
 			_controller->window().preventOrInvoke([=] {
@@ -1164,31 +1125,21 @@ void AccountsList::rebuild() {
 		}
 	}, inner->lifetime());
 
-	const auto premiumLimit = _controller->session().domain().maxAccounts();
 	const auto list = _controller->session().domain().orderedAccounts();
-	auto accountIndex = 0;
 	auto visibleCount = 0;
-	auto visibleUnlocked = 0;
 	for (const auto &account : list) {
 		auto i = _watched.find(account);
 		Assert(i != _watched.end());
 
 		auto &button = i->second;
 		const auto session = account->maybeSession();
-		const auto locked = session && (accountIndex++ >= premiumLimit);
 		if (!session || list.size() == 1
 			|| (_options.showAccount && !_options.showAccount(session))) {
 			button = nullptr;
 			continue;
 		}
 		++visibleCount;
-		if (!locked) {
-			++visibleUnlocked;
-		}
 		if (!button) {
-			const auto nextIsLocked = _options.showAccount
-				? locked
-				: (inner->count() >= premiumLimit);
 			auto callback = [=](Qt::KeyboardModifiers modifiers) {
 				if (_reordering) {
 					return;
@@ -1223,22 +1174,14 @@ void AccountsList::rebuild() {
 				inner,
 				_controller,
 				account,
-				std::move(callback),
-				nextIsLocked)));
+				std::move(callback))));
 		}
 	}
 	inner->resizeToWidth(_outer->width());
 
-	const auto count = int(list.size());
-
-	const auto unlocked = _options.showAccount ? visibleUnlocked : premiumLimit;
-	const auto total = _options.showAccount ? visibleCount : count;
-	_reorder->addPinnedInterval(unlocked, std::max(1, total - unlocked));
-
-	const auto canAdd = _addAccount
-		&& (count < ::Main::Domain::kPremiumMaxAccounts);
+	const auto canAdd = (_addAccount != nullptr);
 	if (_addAccount) {
-		_addAccount->toggle(canAdd, anim::type::instant);
+		_addAccount->toggle(true, anim::type::instant);
 	}
 	_reorder->start();
 	_hasRows = (canAdd || visibleCount > 0);

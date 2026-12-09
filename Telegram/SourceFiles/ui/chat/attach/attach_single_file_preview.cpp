@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "ui/chat/attach/attach_single_file_preview.h"
 
+#include "core/mime_type.h"
 #include "lang/lang_keys.h"
 #include "core/core_telega_preferences.h"
 #include "ui/chat/attach/attach_prepare.h"
@@ -14,7 +15,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/text/format_values.h"
 #include "ui/text/text_utilities.h"
 #include "ui/ui_utility.h"
-#include "core/mime_type.h"
+
 #include "styles/style_chat.h"
 
 #include <QtCore/QFileInfo>
@@ -110,7 +111,9 @@ void SingleFilePreview::preparePreview(const PreparedFile &file) {
 
 		data.name = Text::FormatSongName(filename, songTitle, songPerformer)
 			.string();
-		data.statusText = FormatSizeText(fileinfo.size());
+		data.statusText = file.sendAsVoice
+			? tr::lng_in_dlg_audio(tr::now)
+			: FormatSizeText(fileinfo.size());
 	}
 	auto caption = TextWithEntities{
 		file.caption.text,

@@ -1053,6 +1053,8 @@ void SetupPreferencesBackup(
 		DisplaySwitch{ "visibleGroupAuthors", Option::VisibleGroupAuthors },
 		DisplaySwitch{ "setOfflineAfterSending", Option::SetOfflineAfterSending },
 		DisplaySwitch{ "hideSponsoredMessages", Option::HideSponsoredMessages },
+		DisplaySwitch{ "sendVideoAsRound", Option::SendVideoAsRound },
+		DisplaySwitch{ "localPremium", Option::LocalPremium },
 	};
 	constexpr auto preferences = std::array{
 		Preference{ "model", 0, 2 },
@@ -2655,6 +2657,11 @@ public:
 		SetupTelegaTranscription(features, controller);
 		addGroupFooter(Text(u"Для расшифровки без Premium нужен ключ Gemini. Запись отправляется в Google после подтверждения."_q,
 			u"Transcription without Premium requires a Gemini key. The recording is sent to Google after confirmation."_q));
+		const auto localPremium = addGroup(QString(), u"локальный premium значок"_q);
+		AddDisplayOption(localPremium, Text(u"Локальный Telegram Premium"_q,
+			u"Local Telegram Premium"_q), Option::LocalPremium);
+		addGroupFooter(Text(u"Показывает звезду Premium в своём профиле и настройках на этом устройстве."_q,
+			u"Shows the Premium star in your profile and settings on this device."_q));
 		finishGroups();
 	}
 
@@ -2795,6 +2802,8 @@ public:
 			Core::Telega::DefaultPhotoHdValue(), Core::Telega::SetDefaultPhotoHd);
 		const auto video = addGroup(Text(u"Видео"_q, u"Video"_q), u"пауза pause original качество"_q);
 		SetupVideoSeekStep(video, controller);
+		AddDisplayOption(video, Text(u"Отправлять видео как кружок"_q,
+			u"Send videos as video messages"_q), Option::SendVideoAsRound);
 		AddToggle(video, Text(u"Исходное качество"_q, u"Original video quality"_q),
 			Core::Telega::PreferOriginalVideoValue(), Core::Telega::SetPreferOriginalVideo);
 		const auto pause = AddDisclosure(video, Text(u"Автопауза"_q, u"Auto pause"_q),
@@ -2806,8 +2815,8 @@ public:
 			Core::Telega::SetPauseVideoInBackground);
 		AddDisplayOption(pause, Text(u"Голосовые сообщения"_q, u"Voice messages"_q), Option::PauseVoiceInBackground);
 		AddDisplayOption(pause, Text(u"Видеосообщения"_q, u"Video messages"_q), Option::PauseRoundVideoInBackground);
-		addGroupFooter(Text(u"Воспроизведение ставится на паузу при сворачивании Telega."_q,
-			u"Playback pauses when Telega is minimized."_q));
+		addGroupFooter(Text(u"Одиночные видео до минуты без подписи отправляются кружком при отправке как медиа. Автопауза срабатывает при сворачивании Telega."_q,
+			u"Individual videos up to one minute without a caption become video messages when sent as media. Auto pause applies when Telega is minimized."_q));
 		finishGroups();
 	}
 
@@ -4515,7 +4524,7 @@ public:
 		_version->setForegroundRole(QPalette::PlaceholderText);
 		_empty->setAlignment(Qt::AlignCenter);
 		auto categories = std::vector<Category>{
-			{ Text(u"Оформление"_q, u"Appearance"_q), Text(u"Логотип, шрифт, папки"_q, u"Logo, font, folders"_q), u"stories историй аватар avatar radius скругление шрифт font папки folders статус status стикеры stickers timestamps emoji эмодзи logo логотип icon иконка значок zalgo шум"_q, &st::menuIconPalette, Appearance::Id() },
+			{ Text(u"Оформление"_q, u"Appearance"_q), Text(u"Логотип, шрифт, папки"_q, u"Logo, font, folders"_q), u"stories историй аватар avatar radius скругление шрифт font папки folders статус status стикеры stickers timestamps emoji эмодзи logo логотип icon иконка значок zalgo шум локальный premium"_q, &st::menuIconPalette, Appearance::Id() },
 			{
 				Text(u"Настройки стилей"_q, u"Style settings"_q),
 				Text(u"Выбор стиля интерфейса"_q, u"Choose an interface style"_q),
@@ -4523,7 +4532,7 @@ public:
 				&st::menuIconCustomize,
 				StyleSettings::Id(),
 			},
-			{ Text(u"Сообщения"_q, u"Messages"_q), Text(u"Жесты, ввод, стикеры, медиа"_q, u"Gestures, input, stickers, media"_q), u"emoji reactions реакции send запятая упоминание копирование comma mention copy toast hd video перемотка видео хвостиков bubble tails пауза pause клик click секунды seconds просмотр views пересылка forward цитата quote count символы gifs голосовые voice калькулятор calculator меню menu online сведения details quick actions быстрые действия poll опрос gemini расшифровка"_q, &st::menuIconChatBubble, Messages::Id() },
+			{ Text(u"Сообщения"_q, u"Messages"_q), Text(u"Жесты, ввод, стикеры, медиа"_q, u"Gestures, input, stickers, media"_q), u"emoji reactions реакции send запятая упоминание копирование comma mention copy toast hd video перемотка видео хвостиков bubble tails пауза pause клик click секунды seconds просмотр views пересылка forward цитата quote count символы gifs голосовые voice калькулятор calculator меню menu online сведения details quick actions быстрые действия poll опрос gemini расшифровка кружок видеосообщение"_q, &st::menuIconChatBubble, Messages::Id() },
 			{ Text(u"Перевод"_q, u"Translation"_q), Text(u"Сервис, язык, чаты"_q, u"Service, language, chats"_q), u"language переводчик google встроенный"_q, &st::menuIconTranslate, Translation::Id() },
 			{ Text(u"Приватность"_q, u"Privacy"_q), Text(u"Профиль и сохранение сообщений"_q, u"Profile and message retention"_q), u"номер phone профиль profile регистрация registration dc дата-центр last seen посещения password capture скриншот захват стрим streamer music обложка печатает typing прочитано read receipt истории stories online offline ghost авторы участники authors members удалённые удаленные изменения deleted edited message retention"_q, &st::menuIconLock, Privacy::Id() },
 			{ Text(u"Сеть"_q, u"Network"_q), Text(u"Прокси, загрузки"_q, u"Proxy and downloads"_q), u"tg-ws-proxy connection memory папка загрузок download folder upload ускорение speed cloudflare http/2 домены worker"_q, &st::menuIconNetwork, Network::Id() },

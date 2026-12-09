@@ -51,6 +51,7 @@ public:
 	struct Content {
 		BadgeType badge = BadgeType::None;
 		EmojiStatusId emojiStatusId;
+		bool localPremium = false;
 
 		friend inline bool operator==(Content, Content) = default;
 	};
