@@ -32,6 +32,7 @@ struct SendButton;
 } // namespace style
 
 namespace Ui {
+class RpWidget;
 class SendButton;
 } // namespace Ui
 
@@ -42,6 +43,9 @@ extern const char kOptionMacCmdReplyImmediately[];
 [[nodiscard]] bool UseMaterialComposeField();
 [[nodiscard]] int MaterialComposeInset();
 [[nodiscard]] int MaterialComposeVerticalInset();
+[[nodiscard]] int MaterialComposeFieldLimit(int available, int sectionHeight);
+[[nodiscard]] int MaterialComposeBottom(not_null<const Ui::RpWidget*> section);
+[[nodiscard]] int MaterialComposeButtonTop(int bottom, int fieldHeight);
 [[nodiscard]] const style::SendButton &MaterialComposeSendStyle();
 [[nodiscard]] bool MaterialComposeHasSeparateSend(const Ui::SendButton &send);
 void PaintMaterialComposeHeader(QPainter &p, QRect area, style::color bg);

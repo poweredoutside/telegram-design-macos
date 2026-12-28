@@ -261,7 +261,9 @@ const auto kPsaAboutPrefix = "cloud_lng_about_psa_";
 using HistoryView::Controls::MaterialComposeHasSeparateSend;
 using HistoryView::Controls::MaterialComposeInset;
 using HistoryView::Controls::MaterialComposeSendStyle;
-using HistoryView::Controls::MaterialComposeVerticalInset;
+using HistoryView::Controls::MaterialComposeBottom;
+using HistoryView::Controls::MaterialComposeButtonTop;
+using HistoryView::Controls::MaterialComposeFieldLimit;
 using HistoryView::Controls::PaintMaterialComposeField;
 using HistoryView::Controls::PaintMaterialComposeHeader;
 using HistoryView::Controls::UseMaterialComposeField;
@@ -7873,7 +7875,12 @@ void HistoryWidget::updateExpandButtonGeometry() {
 		return;
 	}
 	const auto x = _send->x() + _send->width() - _expand->width();
-	_expand->move(QPoint(x, _field->y()) + st::historyAiComposeButtonPosition);
+	const auto offset = st::historyAiComposeButtonPosition;
+	const auto top = _field->y() + offset.y();
+	const auto below = _send->geometry().bottom() + 1;
+	const auto moveBelow = UseMaterialComposeField()
+		&& (below + _expand->height() <= _field->geometry().bottom() + 1);
+	_expand->move(x + offset.x(), moveBelow ? below : top);
 }
 
 void HistoryWidget::initDiscardRichDraftButton() {
@@ -7971,7 +7978,9 @@ void HistoryWidget::updateSendAsFileGeometry() {
 
 void HistoryWidget::moveFieldControls() {
 	auto keyboardHeight = 0;
-	auto bottom = height();
+	auto bottom = UseMaterialComposeField()
+		? MaterialComposeBottom(this)
+		: height();
 	auto maxKeyboardHeight = computeMaxFieldHeight() - fieldHeight();
 	_keyboard->resizeToWidth(width(), maxKeyboardHeight);
 	if (_kbShown) {
@@ -7985,10 +7994,9 @@ void HistoryWidget::moveFieldControls() {
 // (_botStart|_unblock|_joinChannel|_muteUnmute|_reportMessages)
 
 	const auto mac = Core::Telega::UseMacOSStyle();
-	const auto buttonsBottom = bottom - _attachToggle->height()
-		- (mac
-			? ComposePadding()
-			: UseMaterialComposeField() ? MaterialComposeVerticalInset() : 0);
+	const auto buttonsBottom = UseMaterialComposeField()
+		? MaterialComposeButtonTop(bottom, fieldHeight())
+		: (bottom - _attachToggle->height() - (mac ? ComposePadding() : 0));
 	auto left = ComposeSidePadding();
 	if (_botMenu) {
 		const auto skip = st::historyBotMenuSkip;
@@ -8716,6 +8724,9 @@ void HistoryWidget::updateControlsGeometry() {
 
 	_voiceRecordBar->resizeToWidth(width);
 
+	if (UseMaterialComposeField() && !_kbShown && _history) {
+		_field->setMaxHeight(computeMaxFieldHeight());
+	}
 	moveFieldControls();
 
 	_topBars->move(tabsLeftSkip, _topBar->bottomNoMargins()
@@ -9034,7 +9045,10 @@ void HistoryWidget::updateHistoryGeometry(
 	const auto newScrollWidth = width()
 		- (_subsectionTabs ? _subsectionTabs->leftSkip() : 0);
 	const auto subsectionTabsTop = _topBar->bottomNoMargins();
-	auto newScrollHeight = height()
+	const auto bottom = UseMaterialComposeField()
+		? MaterialComposeBottom(this)
+		: height();
+	auto newScrollHeight = bottom
 		- subsectionTabsTop
 		- (_subsectionTabs ? _subsectionTabs->topSkip() : 0)
 		- (_subsectionTabs ? _subsectionTabs->bottomSkip() : 0);
@@ -9629,7 +9643,10 @@ void HistoryWidget::botCallbackSent(not_null<HistoryItem*> item) {
 
 int HistoryWidget::computeMaxFieldHeight() const {
 	const auto pinnedBar = visiblePinnedBar();
-	const auto available = height()
+	const auto bottom = UseMaterialComposeField()
+		? MaterialComposeBottom(this)
+		: height();
+	const auto available = bottom
 		- _topBar->height()
 		- (_paysStatus ? _paysStatus->bar().height() : 0)
 		- (_contactStatus ? _contactStatus->bar().height() : 0)
@@ -9646,7 +9663,9 @@ int HistoryWidget::computeMaxFieldHeight() const {
 			: 0)
 		- (ComposeVerticalPadding())
 		- st::historyReplyHeight; // at least this height for history.
-	return std::min(st::historyComposeFieldMaxHeight, available);
+	return UseMaterialComposeField()
+		? MaterialComposeFieldLimit(available, bottom)
+		: std::min(st::historyComposeFieldMaxHeight, available);
 }
 
 bool HistoryWidget::cornerButtonsIgnoreVisibility() {

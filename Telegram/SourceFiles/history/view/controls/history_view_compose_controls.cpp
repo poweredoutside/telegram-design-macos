@@ -151,6 +151,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_iv.h"
 #include "styles/style_layers.h"
 
+#include <QtGui/QScreen>
+
 namespace HistoryView {
 namespace {
 
@@ -273,6 +275,28 @@ int MaterialComposeVerticalInset() {
 	return style::ConvertScale(4);
 }
 
+int MaterialComposeFieldLimit(int available, int sectionHeight) {
+	const auto minimum = st::historySendSize.height() - 2 * st::historySendPadding;
+	const auto limit = std::min(style::ConvertScale(120), sectionHeight / 3);
+	return std::max(minimum, std::min(available, limit));
+}
+
+int MaterialComposeBottom(not_null<const Ui::RpWidget*> section) {
+	const auto screen = section->screen();
+	if (!screen || !section->isVisible()) {
+		return section->height();
+	}
+	const auto available = screen->availableGeometry();
+	const auto bottom = section->mapFromGlobal(available.bottomLeft()).y() + 1;
+	return std::clamp(bottom, 0, section->height());
+}
+
+int MaterialComposeButtonTop(int bottom, int fieldHeight) {
+	const auto height = st::historySendSize.height();
+	const auto shift = std::max(0, (fieldHeight - height) / 2);
+	return bottom - height - MaterialComposeVerticalInset() - shift;
+}
+
 const style::SendButton &MaterialComposeSendStyle() {
 	static const auto result = [] {
 		auto result = st::historySend;
@@ -290,7 +314,8 @@ const style::SendButton &MaterialComposeSendStyle() {
 }
 
 bool MaterialComposeHasSeparateSend(const Ui::SendButton &send) {
-	return send.type() == Ui::SendButton::Type::Send;
+	return send.type() == Ui::SendButton::Type::Send
+		|| send.type() == Ui::SendButton::Type::Save;
 }
 
 void PaintMaterialComposeHeader(QPainter &p, QRect area, style::color bg) {
@@ -1853,6 +1878,9 @@ PeerData *ComposeControls::sendAsPeer() const {
 }
 
 void ComposeControls::move(int x, int y) {
+	if (Controls::UseMaterialComposeField()) {
+		y = std::min(y, Controls::MaterialComposeBottom(_parent) - _wrap->height());
+	}
 	_wrap->move(x, y);
 	if (_writeRestricted) {
 		_writeRestricted->move(x, y);
@@ -1899,11 +1927,13 @@ bool ComposeControls::fieldHeaderShownCurrent() const {
 
 void ComposeControls::setFieldMaxHeight(int height) {
 	const auto oldFieldHeight = _field->height();
-	_field->setMaxHeight(height);
-	updateControlsGeometry(_wrap->size());
+	_field->setMaxHeight(Controls::UseMaterialComposeField()
+		? Controls::MaterialComposeFieldLimit(height, _parent->height())
+		: height);
 	if (_field->height() != oldFieldHeight) {
-		updateControlsGeometry(_wrap->size());
+		updateHeight();
 	}
+	updateControlsGeometry(_wrap->size());
 }
 
 const HistoryItemsList &ComposeControls::forwardItems() const {
@@ -3429,7 +3459,11 @@ void ComposeControls::initKeyHandler() {
 }
 
 void ComposeControls::initField() {
-	_field->setMaxHeight(st::historyComposeFieldMaxHeight);
+	_field->setMaxHeight(Controls::UseMaterialComposeField()
+		? Controls::MaterialComposeFieldLimit(
+			st::historyComposeFieldMaxHeight,
+			_parent->height())
+		: st::historyComposeFieldMaxHeight);
 	updateSubmitSettings();
 	_field->submits(
 	) | rpl::on_next([=](Qt::KeyboardModifiers modifiers) {
@@ -5395,12 +5429,12 @@ void ComposeControls::updateControlsGeometry(QSize size) {
 		}
 	}
 
-	const auto buttonsTop = size.height() - _st.attach.height
-		- (usesFloatingInput()
-			? _st.padding.bottom()
-			: Controls::UseMaterialComposeField() && _st.field.textBg == st::transparent
-			? Controls::MaterialComposeVerticalInset()
-			: 0);
+	const auto material = Controls::UseMaterialComposeField()
+		&& _st.field.textBg == st::transparent;
+	const auto buttonsTop = material
+		? Controls::MaterialComposeButtonTop(size.height(), oldComposeHeight)
+		: (size.height() - _st.attach.height
+			- (usesFloatingInput() ? _st.padding.bottom() : 0));
 
 	auto left = 0;
 	if (commentsShown) {
@@ -5645,7 +5679,12 @@ void ComposeControls::updateExpandButtonGeometry() {
 		return;
 	}
 	const auto x = _send->x() + _send->width() - _expand->width();
-	_expand->move(QPoint(x, _field->y()) + st::historyAiComposeButtonPosition);
+	const auto offset = st::historyAiComposeButtonPosition;
+	const auto top = _field->y() + offset.y();
+	const auto below = _send->geometry().bottom() + 1;
+	const auto moveBelow = Controls::UseMaterialComposeField()
+		&& (below + _expand->height() <= _field->geometry().bottom() + 1);
+	_expand->move(x + offset.x(), moveBelow ? below : top);
 }
 
 void ComposeControls::updateDiscardRichDraftVisibility() {
