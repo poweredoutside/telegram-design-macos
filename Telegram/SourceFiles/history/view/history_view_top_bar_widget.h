@@ -59,6 +59,7 @@ public:
 		int canDeleteCount = 0;
 		int canForwardCount = 0;
 		int canSendNowCount = 0;
+		int canSnapshotCount = 0;
 	};
 	using ActiveChat = Dialogs::EntryState;
 	using Section = ActiveChat::Section;
@@ -110,6 +111,9 @@ public:
 	}
 	[[nodiscard]] rpl::producer<> sendNowSelectionRequest() const {
 		return _sendNowSelection.events();
+	}
+	[[nodiscard]] rpl::producer<> snapshotSelectionRequest() const {
+		return _snapshotSelection.events();
 	}
 	[[nodiscard]] rpl::producer<> deleteSelectionRequest() const {
 		return _deleteSelection.events();
@@ -237,6 +241,7 @@ private:
 	int _selectedCount = 0;
 	bool _canDelete = false;
 	bool _canForward = false;
+	bool _canSnapshot = false;
 	bool _canSendNow = false;
 	bool _searchMode = false;
 
@@ -245,6 +250,7 @@ private:
 
 	object_ptr<Ui::RoundButton> _clear;
 	object_ptr<Ui::RoundButton> _forward, _sendNow, _delete;
+	object_ptr<Ui::RoundButton> _snapshot = { nullptr };
 	object_ptr<Ui::InputField> _searchField = { nullptr };
 	object_ptr<Ui::FadeWrapScaled<Ui::IconButton>> _chooseFromUser
 		= { nullptr };
@@ -262,6 +268,9 @@ private:
 	object_ptr<Ui::IconButton> _cancelChoose;
 	object_ptr<Ui::UnreadBadge> _unreadBadge = { nullptr };
 	object_ptr<Ui::AbstractButton> _info = { nullptr };
+	QRect _telegaVerificationRect;
+	std::unique_ptr<QObject> _telegaModerationWatch;
+	QString _telegaModerationText;
 
 	object_ptr<Ui::IconButton> _call;
 	object_ptr<Ui::IconButton> _groupCall;
@@ -293,6 +302,7 @@ private:
 	rpl::event_stream<> _forwardSelection;
 	rpl::event_stream<> _sendNowSelection;
 	rpl::event_stream<> _deleteSelection;
+	rpl::event_stream<> _snapshotSelection;
 	rpl::event_stream<> _clearSelection;
 	rpl::event_stream<> _cancelChooseForReport;
 

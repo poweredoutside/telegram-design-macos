@@ -170,6 +170,7 @@ public:
 		not_null<PeerData*> peer,
 		const QVector<MTPMessage> &messages);
 
+	void showSelectedSnapshot();
 	[[nodiscard]] TextForMimeData getSelectedText() const;
 	[[nodiscard]] Iv::RichPageBlocksSlice getSelectedRichBlocks() const;
 
@@ -455,6 +456,7 @@ private:
 	[[nodiscard]] HistoryView::SelectedQuote selectedQuote(
 		not_null<HistoryItem*> item) const;
 
+	bool showArchivedMessageMenu(QContextMenuEvent *e);
 	void showContextMenu(QContextMenuEvent *e, bool showFromTouch = false);
 	HistoryView::RightClickQuickAction _rightClickQuickAction;
 	void cancelContextDownload(not_null<DocumentData*> document);
@@ -585,6 +587,10 @@ private:
 	bool showCopyMediaRestriction(not_null<HistoryItem*> item);
 	[[nodiscard]] bool hasCopyRestrictionForSelected() const;
 	bool showCopyRestrictionForSelected();
+	struct SnapshotOptions;
+	[[nodiscard]] QImage renderSnapshot(
+		const MessageIdsList &ids,
+		const SnapshotOptions &options);
 	[[nodiscard]] bool hasSelectRestriction() const;
 
 	VideoUserpic *validateVideoUserpic(not_null<PeerData*> peer);

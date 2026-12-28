@@ -83,6 +83,7 @@ public:
 		not_null<Window::SessionController*> controller,
 		const QRect &geometry) override;
 	[[nodiscard]] bool opensLayer(const QRect &geometry) const;
+	[[nodiscard]] bool requiresSettingsLayer() const;
 	[[nodiscard]] bool hasDyingContent() const;
 
 	rpl::producer<> removeRequests() const override {

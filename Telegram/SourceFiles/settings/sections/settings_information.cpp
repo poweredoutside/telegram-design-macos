@@ -819,6 +819,7 @@ void SetupAccountsWrap(
 		QWidget *parent,
 		not_null<Window::SessionController*> window,
 		not_null<::Main::Account*> account,
+		const style::SettingsButton &buttonStyle,
 		Fn<void(Qt::KeyboardModifiers)> callback) {
 	const auto active = (account == &window->session().account());
 	const auto session = &account->session();
@@ -834,7 +835,7 @@ void SetupAccountsWrap(
 	auto result = object_ptr<Ui::SettingsButton>(
 		parent,
 		rpl::duplicate(text),
-		st::mainMenuAddAccountButton);
+		buttonStyle);
 	const auto raw = result.data();
 
 	{
@@ -868,7 +869,7 @@ void SetupAccountsWrap(
 		+ userpicSkip * 2;
 	raw->heightValue(
 	) | rpl::on_next([=](int height) {
-		const auto left = st::mainMenuAddAccountButton.iconLeft
+		const auto left = raw->st().iconLeft
 			+ (st::settingsIconAdd.width() - userpicSize) / 2;
 		const auto top = (height - userpicSize) / 2;
 		state->userpic.setGeometry(left, top, userpicSize, userpicSize);
@@ -1012,13 +1013,16 @@ void AccountsList::setup() {
 }
 
 not_null<Ui::SlideWrap<Ui::SettingsButton>*> AccountsList::setupAdd() {
+	const auto &buttonStyle = _options.buttonStyle
+		? *_options.buttonStyle
+		: st::mainMenuAddAccountButton;
 	const auto result = _outer->add(
 		object_ptr<Ui::SlideWrap<Ui::SettingsButton>>(
 			_outer.get(),
 			CreateButtonWithIcon(
 				_outer.get(),
 				tr::lng_menu_add_account(),
-				st::mainMenuAddAccountButton,
+				buttonStyle,
 				{
 					&st::settingsIconAdd,
 					IconType::Round,
@@ -1125,6 +1129,9 @@ void AccountsList::rebuild() {
 		}
 	}, inner->lifetime());
 
+	const auto &buttonStyle = _options.buttonStyle
+		? *_options.buttonStyle
+		: st::mainMenuAddAccountButton;
 	const auto list = _controller->session().domain().orderedAccounts();
 	auto visibleCount = 0;
 	for (const auto &account : list) {
@@ -1174,6 +1181,7 @@ void AccountsList::rebuild() {
 				inner,
 				_controller,
 				account,
+				buttonStyle,
 				std::move(callback))));
 		}
 	}

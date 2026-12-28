@@ -6,6 +6,8 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "dialogs/ui/dialogs_suggestions.h"
+#include "dialogs/ui/dialogs_layout.h"
+#include "ui/style/style_material.h"
 
 #include "api/api_chat_participants.h"
 #include "api/api_peer_search.h"
@@ -89,6 +91,21 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 namespace Dialogs {
 namespace {
+
+[[nodiscard]] const style::SettingsSlider &SearchTabsStyle() {
+	if (!style::MaterialDesign().enabled) {
+		return st::dialogsSearchTabs;
+	}
+	static const auto result = [] {
+		auto tabs = st::dialogsSearchTabs;
+		tabs.height = style::ConvertScale(32);
+		tabs.padding = style::ConvertScale(16);
+		tabs.strictSkip = style::ConvertScale(19);
+		tabs.labelTop = (tabs.height - tabs.labelStyle.font->height) / 2;
+		return tabs;
+	}();
+	return result;
+}
 
 constexpr auto kCollapsedChannelsCount = 5;
 constexpr auto kProbablyMaxChannels = 1000;
@@ -930,7 +947,9 @@ void Suggestions::ObjectListController::setupPlainDivider(
 		label->moveToLeft(x, y, size.width());
 	}, raw->lifetime());
 	raw->paintRequest() | rpl::on_next([=](QRect clip) {
-		QPainter(raw).fillRect(clip, st::searchedBarBg);
+		QPainter(raw).fillRect(clip, style::MaterialDesign().enabled
+			? st::dialogsBg
+			: st::searchedBarBg);
 	}, raw->lifetime());
 
 	delegate()->peerListSetAboveWidget(std::move(result));
@@ -961,7 +980,9 @@ void Suggestions::ObjectListController::setupExpandDivider(
 		}
 		const auto toggle = Ui::CreateChild<Ui::LinkButton>(
 			raw,
-			tr::lng_channels_your_more(tr::now),
+			style::MaterialDesign().enabled
+				? tr::lng_filters_all_short(tr::now)
+				: tr::lng_channels_your_more(tr::now),
 			st::searchedBarLink);
 		toggle->show();
 		toggle->setClickedCallback([=] {
@@ -970,6 +991,8 @@ void Suggestions::ObjectListController::setupExpandDivider(
 		_expanded.value() | rpl::on_next([=](bool expanded) {
 			toggle->setText(expanded
 				? tr::lng_channels_your_less(tr::now)
+				: style::MaterialDesign().enabled
+				? tr::lng_filters_all_short(tr::now)
 				: tr::lng_channels_your_more(tr::now));
 		}, toggle->lifetime());
 		rpl::combine(
@@ -978,7 +1001,8 @@ void Suggestions::ObjectListController::setupExpandDivider(
 		) | rpl::on_next([=](QSize size, int width) {
 			const auto x = st::searchedBarPosition.x();
 			const auto y = st::searchedBarPosition.y();
-			toggle->moveToRight(0, 0, size.width());
+			toggle->moveToRight(style::MaterialDesign().enabled
+				? style::ConvertScale(8) : 0, 0, size.width());
 			label->resizeToWidth(size.width() - x - width);
 			label->moveToLeft(x, y, size.width());
 		}, toggle->lifetime());
@@ -998,7 +1022,9 @@ void Suggestions::ObjectListController::setupExpandDivider(
 	}, raw->lifetime());
 
 	raw->paintRequest() | rpl::on_next([=](QRect clip) {
-		QPainter(raw).fillRect(clip, st::searchedBarBg);
+		QPainter(raw).fillRect(clip, style::MaterialDesign().enabled
+			? st::dialogsBg
+			: st::searchedBarBg);
 	}, raw->lifetime());
 
 	delegate()->peerListSetAboveWidget(std::move(result));
@@ -1119,7 +1145,9 @@ void RecentsController::setupDivider() {
 		label->moveToLeft(x, y, size.width());
 	}, raw->lifetime());
 	raw->paintRequest() | rpl::on_next([=](QRect clip) {
-		QPainter(raw).fillRect(clip, st::searchedBarBg);
+		QPainter(raw).fillRect(clip, style::MaterialDesign().enabled
+			? st::dialogsBg
+			: st::searchedBarBg);
 	}, raw->lifetime());
 
 	delegate()->peerListSetAboveWidget(std::move(result));
@@ -1700,7 +1728,7 @@ Suggestions::Suggestions(
 	std::make_unique<Ui::ScrollArea>(this, st::dialogsTabsScroll, true))
 , _tabs(
 	_tabsScroll->setOwnedWidget(
-		object_ptr<Ui::SettingsSlider>(this, st::dialogsSearchTabs)))
+		object_ptr<Ui::SettingsSlider>(this, SearchTabsStyle())))
 , _tabKeys(TabKeysFor(controller))
 , _chatsScroll(std::make_unique<Ui::ElasticScroll>(this))
 , _chatsContent(
@@ -1796,6 +1824,9 @@ void Suggestions::setupTabs() {
 	const auto shadow = Ui::CreateChild<Ui::PlainShadow>(this);
 	shadow->lower();
 
+	if (style::MaterialDesign().enabled) {
+		_tabs->setPillSelection();
+	}
 	_tabsScroll->move(0, 0);
 	_tabs->move(0, 0);
 	rpl::combine(
@@ -3586,7 +3617,9 @@ auto Suggestions::setupObjectList(
 	const auto delegate = lifetime.make_state<
 		PeerListContentDelegateSimple
 	>();
-	controller->setStyleOverrides(&st::recentPeersList);
+	controller->setStyleOverrides(style::MaterialDesign().enabled
+		? &Ui::MaterialSearchList()
+		: &st::recentPeersList);
 
 	auto content = object_ptr<PeerListContent>(parent, controller);
 	const auto list = content.data();

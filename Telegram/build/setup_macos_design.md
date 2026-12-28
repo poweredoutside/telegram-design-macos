@@ -11,8 +11,9 @@ The script reads the existing Release build from `out\Release` and writes
 directory or `/DPayloadDir=PATH` to select another build. Setup reads the app
 version from the selected executable.
 
-Only the client, Updater.exe, the D3D compiler DLL, licensing files and the user
-guide are packaged. Account data, logs and PDB files are excluded.
+Setup includes the client, Updater.exe, TelegramWidgetHelper.exe, the D3D compiler DLL,
+licensing files and the user guide. The bundled tg-ws-proxy starts with Telega by default.
+Clear its option on the parameters page to disable automatic startup. Account data, logs and PDB files are excluded.
 Setup creates an empty TelegramForcePortable folder for separate account data.
 Uninstall preserves that folder and its contents.
 

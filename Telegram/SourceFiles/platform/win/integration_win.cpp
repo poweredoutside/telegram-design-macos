@@ -10,8 +10,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/platform/win/base_windows_winrt.h"
 #include "core/application.h"
 #include "core/core_settings.h"
+#include "core/core_telega_menu.h"
+#include "core/core_telega_preferences.h"
+#include "core/launcher.h"
 #include "core/sandbox.h"
 #include "lang/lang_keys.h"
+#include "lang/lang_instance.h"
 #include "platform/win/windows_app_user_model_id.h"
 #include "platform/win/windows_taskbar_buttons.h"
 #include "platform/win/tray_win.h"
@@ -86,7 +90,18 @@ bool WindowsIntegration::nativeEventFilter(
 void WindowsIntegration::createCustomJumpList() {
 	_jumpList = base::WinRT::TryCreateInstance<ICustomDestinationList>(
 		CLSID_DestinationList);
-	if (_jumpList) {
+	if (!_jumpList) {
+		return;
+	}
+	if (Core::Telega::UseMaterial3Style()) {
+		rpl::combine(
+			Core::Telega::GhostModeValue(),
+			Core::Telega::ProtectMainWindowValue()
+		) | rpl::on_next([=](bool ghost, bool) {
+			_ghostMode = ghost;
+			refreshCustomJumpList();
+		}, _jumpListLifetime);
+	} else {
 		refreshCustomJumpList();
 	}
 }
@@ -94,9 +109,8 @@ void WindowsIntegration::createCustomJumpList() {
 void WindowsIntegration::refreshCustomJumpList() {
 	auto added = false;
 	auto maxSlots = UINT();
-	auto removed = (IObjectArray*)nullptr;
-	auto hr = _jumpList->BeginList(&maxSlots, IID_PPV_ARGS(&removed));
-	if (!SUCCEEDED(hr)) {
+	auto removed = winrt::com_ptr<IObjectArray>();
+	if (FAILED(_jumpList->BeginList(&maxSlots, IID_PPV_ARGS(removed.put())))) {
 		return;
 	}
 	const auto guard = gsl::finally([&] {
@@ -106,53 +120,69 @@ void WindowsIntegration::refreshCustomJumpList() {
 			_jumpList->AbortList();
 		}
 	});
-
-	auto shellLink = base::WinRT::TryCreateInstance<IShellLink>(
-		CLSID_ShellLink);
-	if (!shellLink) {
-		return;
-	}
-
-	// Set the path to your application and the command-line argument for quitting
-	const auto exe = QDir::toNativeSeparators(cExeDir() + cExeName());
-	const auto dir = QDir::toNativeSeparators(QDir(cWorkingDir()).absolutePath());
-	const auto icon = Tray::QuitJumpListIconPath();
-	shellLink->SetArguments(L"-quit");
-	shellLink->SetPath(exe.toStdWString().c_str());
-	shellLink->SetWorkingDirectory(dir.toStdWString().c_str());
-	shellLink->SetIconLocation(icon.toStdWString().c_str(), 0);
-
-	if (const auto propertyStore = shellLink.try_as<IPropertyStore>()) {
-		auto appIdPropVar = PROPVARIANT();
-		hr = InitPropVariantFromString(
-			AppUserModelId::Id().c_str(),
-			&appIdPropVar);
-		if (SUCCEEDED(hr)) {
-			hr = propertyStore->SetValue(
-				AppUserModelId::Key(),
-				appIdPropVar);
-			PropVariantClear(&appIdPropVar);
-		}
-		auto titlePropVar = PROPVARIANT();
-		hr = InitPropVariantFromString(
-			tr::lng_quit_from_tray(tr::now).toStdWString().c_str(),
-			&titlePropVar);
-		if (SUCCEEDED(hr)) {
-			hr = propertyStore->SetValue(PKEY_Title, titlePropVar);
-			PropVariantClear(&titlePropVar);
-		}
-		propertyStore->Commit();
-	}
-
-	auto collection = base::WinRT::TryCreateInstance<IObjectCollection>(
+	const auto collection = base::WinRT::TryCreateInstance<IObjectCollection>(
 		CLSID_EnumerableObjectCollection);
 	if (!collection) {
 		return;
 	}
-	collection->AddObject(shellLink.get());
-
-	_jumpList->AddUserTasks(collection.get());
-	added = true;
+	const auto exe = QDir::toNativeSeparators(cExeDir() + cExeName()).toStdWString();
+	const auto dir = QDir::toNativeSeparators(
+		QDir(cWorkingDir()).absolutePath()).toStdWString();
+	const auto append = [&](const QString &arguments, const QString &title,
+			const std::wstring &icon) {
+		const auto link = base::WinRT::TryCreateInstance<IShellLink>(CLSID_ShellLink);
+		if (!link) {
+			return false;
+		}
+		const auto store = link.try_as<IPropertyStore>();
+		if (!store
+			|| FAILED(link->SetArguments(arguments.toStdWString().c_str()))
+			|| FAILED(link->SetPath(exe.c_str()))
+			|| FAILED(link->SetWorkingDirectory(dir.c_str()))
+			|| FAILED(link->SetIconLocation(icon.c_str(), 0))) {
+			return false;
+		}
+		const auto set = [&](const PROPERTYKEY &key, const std::wstring &value) {
+			auto property = PROPVARIANT();
+			if (FAILED(InitPropVariantFromString(value.c_str(), &property))) {
+				return false;
+			}
+			const auto result = store->SetValue(key, property);
+			PropVariantClear(&property);
+			return SUCCEEDED(result);
+		};
+		return set(AppUserModelId::Key(), AppUserModelId::Id())
+			&& set(PKEY_Title, title.toStdWString())
+			&& SUCCEEDED(store->Commit())
+			&& SUCCEEDED(collection->AddObject(link.get()));
+	};
+	const auto material = Core::Telega::UseMaterial3Style();
+	const auto workdir = (material && Core::Launcher::Instance().customWorkingDir())
+		? u" -workdir \"%1\""_q.arg(QDir(cWorkingDir()).absolutePath())
+		: QString();
+	const auto ru = material && Lang::GetInstance().id().startsWith(u"ru"_q);
+	if (material) {
+		const auto command = u"-noupdate"_q + workdir + u" -telega-task "_q;
+		const auto streamer = Core::Telega::StreamerModeEnabled();
+		const auto streamerTitle = ru
+			? (streamer ? u"Выключить режим стримера"_q : u"Включить режим стримера"_q)
+			: (streamer ? u"Disable Streamer Mode"_q : u"Enable Streamer Mode"_q);
+		const auto ghostTitle = ru
+			? (_ghostMode ? u"Выключить режим призрака"_q : u"Включить режим призрака"_q)
+			: (_ghostMode ? u"Disable Ghost Mode"_q : u"Enable Ghost Mode"_q);
+		if (!append(command + (streamer ? u"streamer-off"_q : u"streamer-on"_q),
+				streamerTitle, exe)
+			|| !append(command + (_ghostMode ? u"ghost-off"_q : u"ghost-on"_q),
+				ghostTitle, exe)) {
+			return;
+		}
+	}
+	const auto quitTitle = material
+		? (ru ? u"Закрыть Telega Desktop"_q : u"Quit Telega Desktop"_q)
+		: tr::lng_quit_from_tray(tr::now);
+	added = append(u"-quit"_q + workdir, quitTitle,
+			Tray::QuitJumpListIconPath().toStdWString())
+		&& SUCCEEDED(_jumpList->AddUserTasks(collection.get()));
 }
 
 void WindowsIntegration::setupTaskbarButtons(HWND window) {

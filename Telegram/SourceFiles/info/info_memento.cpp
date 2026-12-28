@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "info/info_memento.h"
 
 #include "boxes/peer_list_box.h"
+#include "core/core_telega_preferences.h"
 #include "data/data_channel.h"
 #include "data/data_chat.h"
 #include "data/data_forum_topic.h"
@@ -442,7 +443,15 @@ bool Memento::opensLayer(const QRect &geometry) const {
 	});
 	return !pruning
 		&& !hasDyingContent()
-		&& (geometry.width() >= LayerWidget::MinimalSupportedWidth());
+		&& (requiresSettingsLayer()
+			|| geometry.width() >= LayerWidget::MinimalSupportedWidth());
+}
+
+bool Memento::requiresSettingsLayer() const {
+	return Core::Telega::UseMaterial3Style()
+		&& ranges::any_of(_stack, [](const auto &content) {
+			return content->section().type() == Section::Type::Settings;
+		});
 }
 
 std::vector<std::shared_ptr<ContentMemento>> Memento::takeStack() {

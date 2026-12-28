@@ -1,5 +1,5 @@
-set(proxy_hash 454205cbcf76f333934108d893b58a528373bce8096624e27f0b6dc16eea660f)
-set(proxy_url "https://github.com/Flowseal/tg-ws-proxy/releases/download/v1.11.4/TgWsProxy_windows.exe")
+set(proxy_hash 859575ced24c65fadfa189bef8c75611f3f0a149633e553320434625fa84d67a)
+set(proxy_url "https://github.com/Flowseal/tg-ws-proxy/releases/download/v1.12.0/TgWsProxy_windows.exe")
 
 if (local_file)
     file(SHA256 "${local_file}" actual_hash)

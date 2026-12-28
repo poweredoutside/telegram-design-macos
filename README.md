@@ -5,11 +5,11 @@
 
 ## Скачать установщик
 
-[Скачать Telega Desktop 1.0.7 x64 RELEASE для Windows](https://github.com/poweredoutside/telegram-design-macos/releases/download/v1.0.7/Telega-Desktop-Setup-x64.exe)
+[Скачать Telega Desktop 1.0.8 x64 RELEASE для Windows](https://github.com/poweredoutside/telegram-design-macos/releases/download/v1.0.8/Telega-Desktop-Setup-x64.exe)
 
 [Страница релизов и контрольные суммы](https://github.com/poweredoutside/telegram-design-macos/releases)
 
-Текущая версия — **Telega Desktop 1.0.7 x64 RELEASE** для Windows 10 версии 1809 и новее и Windows 11.
+Текущая версия — **Telega Desktop 1.0.8 x64 RELEASE** для Windows 10 версии 1809 и новее и Windows 11.
 Установщик не подписан сертификатом Windows, поэтому система может показать предупреждение о неизвестном издателе.
 
 Установите приложение в отдельную папку, предложенную установщиком, и войдите в свой аккаунт.
@@ -29,10 +29,10 @@
 - Масштаб интерфейса: **Настройки → Оформление → Масштаб интерфейса**.
 - Параметры Liquid Glass: **Настройки → Оформление → Liquid Glass**.
 - Локальные темы с редактором, импортом и экспортом, а также настройка яркости фона.
-- ИИ-чат с Gemini, OpenAI, Claude и Perplexity. [Справка по настройкам](docs/telega-settings.md).
+- ИИ-чат с облачными и локальными сервисами, включая Gemini, OpenAI, Claude, Perplexity, Ollama и LM Studio. [Справка по настройкам](docs/telega-settings.md).
 - Живые обои, свои иконки приложения и локальное сохранение сообщений.
 
-[Полный список изменений 1.0.7](docs/releases/1.0.7.md) · [Изменения 1.0.6](docs/releases/1.0.6.md) · [Изменения 1.0.5](docs/releases/1.0.5.md) · [Изменения 1.0.4](docs/releases/1.0.4.md) · [Изменения 1.0.3](docs/releases/1.0.3.md).
+[Полный список изменений 1.0.8](docs/releases/1.0.8.md) · [Изменения 1.0.7](docs/releases/1.0.7.md) · [Изменения 1.0.6](docs/releases/1.0.6.md) · [Изменения 1.0.5](docs/releases/1.0.5.md) · [Изменения 1.0.4](docs/releases/1.0.4.md) · [Изменения 1.0.3](docs/releases/1.0.3.md).
 
 Это адаптация интерфейса Telegram Desktop для Windows; полное визуальное и функциональное совпадение с нативным macOS-клиентом не заявляется.
 
@@ -65,6 +65,7 @@ git -C cmake apply ../Telegram/build/patches/telega-cmake-qt-windows.diff
 
 Выпуск собран с Visual Studio Build Tools 2022,
 MSVC toolset 14.44, Python 3.10 и Qt 6.11.2. Upstream-инструкция также описывает более новые версии Visual Studio.
+Для функции жалоб укажите адрес совместимого сервиса через параметр CMake `TELEGA_COMPLAINTS_URL`.
 После подготовки библиотек и настройки `out` из соответствующей x64 Native Tools Command Prompt:
 
 ```powershell
@@ -82,9 +83,9 @@ cmake --build out --config Release --target Telegram --parallel 4
 Библиотеки сборки и инструменты нужно подготовить отдельно; их бинарные файлы не включены в репозиторий.
 Исходные upstream-workflows сохранены в `docs/upstream-workflows` и автоматически не запускаются.
 
-## Проверка версии 1.0.6
+## Проверка файлов выпуска
 
-Проверены запуск Release с чистым профилем, значок ярлыка и контрольные суммы файлов выпуска.
+Сверьте SHA-256 установщика и пакета обновления с файлом `SHA256SUMS.txt` на странице выпуска.
 
 ## Лицензии и авторство
 

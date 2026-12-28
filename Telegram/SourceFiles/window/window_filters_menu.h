@@ -82,6 +82,7 @@ private:
 	Ui::SideBarButton _menu;
 	Ui::ScrollArea _scroll;
 	not_null<Ui::VerticalLayout*> _container;
+	Ui::VerticalLayout *_footer = nullptr;
 	Ui::VerticalLayout *_list = nullptr;
 	Ui::RpWidget *_activeIndicator = nullptr;
 	std::unique_ptr<Ui::VerticalLayoutReorder> _reorder;

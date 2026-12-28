@@ -14,6 +14,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "boxes/sticker_set_box.h"
 #include "chat_helpers/stickers_lottie.h" // LottiePlayerFromDocument.
 #include "core/application.h"
+#include "core/core_telega_preferences.h"
 #include "core/click_handler_types.h"
 #include "core/local_url_handlers.h" // Core::TryConvertUrlToLocal.
 #include "core/ui_integration.h" // TextContext.
@@ -42,6 +43,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/effects/premium_graphics.h"
 #include "ui/effects/premium_stars_colored.h"
 #include "ui/effects/premium_top_bar.h"
+#include "ui/style/style_core_scale.h"
+#include "ui/style/style_material.h"
 #include "ui/layers/generic_box.h"
 #include "ui/text/format_values.h"
 #include "ui/text/text_utilities.h"
@@ -1114,9 +1117,11 @@ void SetupSubscriptionOptions(
 	Ui::AddSkip(content, st::settingsPremiumOptionsPadding.bottom());
 	Ui::AddDivider(content);
 
-	const auto lastSkip = TopTransitionSkip() * (isEmojiStatus ? 1 : 2);
+	const auto lastSkip = Core::Telega::UseMaterial3Style()
+		? style::ConvertScale(14)
+		: TopTransitionSkip() * (isEmojiStatus ? 1 : 2);
 
-	Ui::AddSkip(content, lastSkip - st::defaultVerticalListSkip);
+	Ui::AddSkip(content, std::max(0, lastSkip - st::defaultVerticalListSkip));
 	Ui::AddSkip(skip->entity(), lastSkip);
 
 	if (isEmojiStatus || isGift) {
@@ -1145,17 +1150,30 @@ void AddSummaryPremium(
 		const QString &ref,
 		Fn<void(PremiumFeature)> buttonCallback,
 		std::shared_ptr<PremiumState> state) {
+	const auto material = Core::Telega::UseMaterial3Style()
+		&& style::MaterialDesign().grouped;
+	if (material) {
+		const auto inset = style::ConvertScale(10);
+		content = content->add(object_ptr<Ui::VerticalLayout>(content),
+			style::margins(inset, 0, inset, 0), style::al_justify);
+	}
 	auto entryMap = EntryMap();
 	auto iconContainers = std::vector<Ui::AbstractButton*>();
 	iconContainers.reserve(int(entryMap.size()));
 
 	const auto addRow = [&](const QString &key, Entry &entry) {
+		if (material && !iconContainers.empty()) {
+			Ui::AddSkip(content, st::lineWidth);
+		}
 		const auto [button, icon] = AddPremiumSummaryRow(
 			content,
 			std::move(entry.title),
 			std::move(entry.description),
 			entry.newBadge);
 
+		if (material) {
+			button->setCardSurface(style::ConvertScale(5), 0);
+		}
 		const auto section = entry.section;
 		button->setClickedCallback([=] { buttonCallback(section); });
 
@@ -1170,9 +1188,15 @@ void AddSummaryPremium(
 	icons.reserve(int(entryMap.size()));
 	{
 		const auto session = &controller->session();
-		const auto mtpOrder = session->appConfig().get<Order>(
+		auto mtpOrder = session->appConfig().get<Order>(
 			"premium_promo_order",
 			FallbackOrder());
+		if (material && mtpOrder.size() > 3) {
+			const auto business = std::find(mtpOrder.begin(), mtpOrder.end(), u"business"_q);
+			if (business != mtpOrder.end() && business > mtpOrder.begin() + 3) {
+				std::rotate(mtpOrder.begin() + 3, business, business + 1);
+			}
+		}
 		const auto processEntry = [&](const QString &key, Entry &entry) {
 			icons.push_back(entry.icon);
 			addRow(key, entry);
@@ -2011,13 +2035,18 @@ void AddPremiumSummaryIcons(
 		not_null<Ui::VerticalLayout*> content,
 		const std::vector<Ui::AbstractButton*> &iconContainers,
 		const std::vector<const style::icon*> &icons) {
-	const auto &stDefault = st::settingsButton;
+	const auto &stDefault = Core::Telega::UseMaterial3Style()
+		? st::macSettingsPageButton
+		: st::settingsButton;
 	const auto iconSize = st::settingsPremiumIconDouble.size();
 	const auto &descriptionPadding = st::settingsPremiumRowAboutPadding;
 
-	content->resizeToWidth(content->height());
-
-	Assert(iconContainers.size() > 2);
+	if (iconContainers.empty()) {
+		return;
+	}
+	content->resizeToWidth(Core::Telega::UseMaterial3Style()
+		? std::max(content->width(), st::boxWidth)
+		: content->height());
 	const auto from = iconContainers.front()->y();
 	const auto to = iconContainers.back()->y() + iconSize.height();
 	auto gradient = QLinearGradient(0, 0, 0, to - from);

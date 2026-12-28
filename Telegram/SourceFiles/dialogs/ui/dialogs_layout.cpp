@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "dialogs/dialogs_row_style.h"
 
 #include "api/api_telega_badges.h"
+#include "api/api_telega_moderation.h"
 #include "base/options.h"
 #include "base/platform/base_platform_info.h"
 #include "core/core_telega_preferences.h"
@@ -56,6 +57,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/unread_counter_format.h"
 #include <QtGui/QPainterPath>
 
+#include "styles/style_boxes.h"
 #include "styles/style_dialogs.h"
 #include "styles/style_dialogs_layout.h"
 #include "styles/style_widgets.h"
@@ -92,6 +94,55 @@ const auto kPsaBadgePrefix = "cloud_lng_badge_psa_";
 	}
 	return !history->peer->displayAsForum()
 		&& !history->amMonoforumAdmin();
+}
+
+struct TelegaMark {
+	QString text;
+	int width = 0;
+};
+
+TelegaMark FitTelegaMark(Api::TelegaModeration::Mark mark, int available) {
+	if (mark == Api::TelegaModeration::Mark::Clear) {
+		return {};
+	}
+	const auto padding = 2 * style::ConvertScale(4);
+	const auto gap = st::dialogsScamSkip;
+	const auto font = st::dialogsScamFont;
+	auto text = Api::TelegaModeration::MarkText(mark);
+	const auto room = available - gap - padding - style::ConvertScale(32);
+	if (font->width(text) > room) {
+		text = text.section(u" · "_q, -1);
+	}
+	if (font->width(text) > room) {
+		text = u"!"_q;
+	}
+	const auto width = font->width(text);
+	return (width <= room)
+		? TelegaMark{ std::move(text), width + padding + gap }
+		: TelegaMark();
+}
+
+void PaintTelegaMark(
+		Painter &p,
+		const PaintContext &context,
+		const TelegaMark &mark,
+		int left,
+		int centerY) {
+	const auto height = st::dialogsScamFont->height + style::ConvertScale(4);
+	const auto rect = style::rtlrect(
+		left + st::dialogsScamSkip,
+		centerY - height / 2,
+		mark.width - st::dialogsScamSkip,
+		height,
+		context.width);
+	p.save();
+	p.setRenderHint(QPainter::Antialiasing);
+	p.setPen(QPen(st::boxTextFgError->c, st::lineWidth));
+	p.setBrush(Qt::NoBrush);
+	p.drawRoundedRect(rect, st::dialogsScamRadius, st::dialogsScamRadius);
+	p.setFont(st::dialogsScamFont);
+	p.drawText(rect, Qt::AlignCenter, mark.text);
+	p.restore();
 }
 
 [[nodiscard]] bool IsMacChatRow(const PaintContext &context) {
@@ -583,17 +634,13 @@ void PaintRow(
 	const auto rounded = (Core::Telega::UseMacOSStyle()
 		|| fluent
 		|| (material && style::MaterialDesign().roundedSelection))
-		&& !context.search
+		&& (!context.search || material)
 		&& !swipeTranslation;
 	const auto inset = fluent
 		? QMargins(style::ConvertScale(6), style::ConvertScale(2),
 			style::ConvertScale(6), style::ConvertScale(2))
 		: material
-		? QMargins(
-			style::ConvertScale(rtl() ? 12 : 6),
-			style::ConvertScale(2),
-			style::ConvertScale(rtl() ? 6 : 12),
-			style::ConvertScale(2))
+		? QMargins(style::ConvertScale(5), 1, style::ConvertScale(5), 1)
 		: st::dialogsRowInset;
 	const auto area = geometry.marginsRemoved(inset);
 	const auto radius = fluent
@@ -601,14 +648,23 @@ void PaintRow(
 		: material
 		? style::ConvertScale(12)
 		: st::dialogsRowRadius;
-	if (rounded) {
+	auto outline = QPainterPath();
+	if (rounded && !area.isEmpty()) {
+		const auto bounds = QRectF(area);
+		if (material) {
+			outline = MaterialRowPath(bounds, context.firstCardRow, context.lastCardRow);
+		} else {
+			outline.addRoundedRect(bounds, radius, radius);
+		}
 		p.fillRect(geometry, (material || fluent) ? context.currentBg : st::windowBg);
-		if ((!material && !fluent) || context.active || context.selected) {
+		if (material || !fluent || context.active || context.selected) {
 			p.save();
 			p.setRenderHint(QPainter::Antialiasing);
 			p.setPen(Qt::NoPen);
-			p.setBrush(bg);
-			p.drawRoundedRect(area, radius, radius);
+			p.setBrush((material && !context.active && !context.selected)
+				? QBrush(style::MaterialTone(context.currentBg->color(), st::windowFg->c, .055))
+				: QBrush(bg));
+			p.drawPath(outline);
 			if (fluent && context.active) {
 				const auto stripe = style::ConvertScale(3);
 				const auto h = std::min(style::ConvertScale(36), area.height());
@@ -629,10 +685,8 @@ void PaintRow(
 			? st::dialogsRippleBgActive
 			: st::dialogsRippleBg;
 		p.save();
-		if (rounded) {
-			auto clip = QPainterPath();
-			clip.addRoundedRect(area, radius, radius);
-			p.setClipPath(clip, Qt::IntersectClip);
+		if (!outline.isEmpty()) {
+			p.setClipPath(outline, Qt::IntersectClip);
 		}
 		row->paintRipple(p, 0, 0, context.width, &ripple->c);
 		p.restore();
@@ -695,11 +749,33 @@ void PaintRow(
 				&& !item->isEmpty()));
 	}
 
+	const auto mark = (history && from && !from->isSelf()
+		&& !entry->session().isTestMode())
+		? Api::TelegaModeration::CurrentMark(Api::TelegaModeration::PeerKey(from->id))
+		: Api::TelegaModeration::Mark::Clear;
 	const auto nameleft = context.st->nameLeft;
 	if (context.topicsExpanded > 0.) {
 		PaintExpandedTopicsBar(p, context.topicsExpanded);
 	}
 	if (context.narrow) {
+		if (mark != Api::TelegaModeration::Mark::Clear) {
+			const auto size = style::ConvertScale(16);
+			const auto rect = style::rtlrect(
+				context.st->padding.left(),
+				context.st->padding.top(),
+				size,
+				size,
+				context.width);
+			p.save();
+			p.setRenderHint(QPainter::Antialiasing);
+			p.setPen(Qt::NoPen);
+			p.setBrush(st::boxTextFgError);
+			p.drawEllipse(rect);
+			p.setPen(Qt::white);
+			p.setFont(st::dialogsScamFont);
+			p.drawText(rect, Qt::AlignCenter, u"!"_q);
+			p.restore();
+		}
 		if (!draft && item && !item->isEmpty()) {
 			PaintNarrowCounter(p, context, badgesState);
 		}
@@ -1036,21 +1112,14 @@ void PaintRow(
 	const auto nameColor = context.active
 		? st::dialogsNameFgActive
 		: context.selected ? st::dialogsNameFgOver : st::dialogsNameFg;
-	const auto paintTelegaPrefix = [&](
-			std::optional<Api::TelegaBadges::Type> badge) {
-		const auto side = style::ConvertScale(15);
-		if (!badge || rectForName.width() < 3 * side) {
-			return;
-		}
-		const auto y = rectForName.top()
-			+ (st::dialogsNameFont->height - side) / 2;
-		::Ui::PaintTelegaBadge(
+	const auto paintTelegaPrefix = [&](const ::Ui::TelegaNameBadges &badges) {
+		badges.paint(
 			p,
-			style::rtlrect(rectForName.left(), y, side, side, context.width),
-			*badge,
+			{ rectForName.left(), rectForName.top() + st::dialogsNameFont->height / 2 },
+			rectForName.width(),
+			context.width,
 			nameColor->c);
-		rectForName.setLeft(
-			rectForName.left() + side + style::ConvertScale(3));
+		rectForName.setLeft(rectForName.left() + badges.width(rectForName.width()));
 	};
 	const auto paintPeerBadge = [&](int rowNameWidth) {
 		const auto badgeWidth = rowBadge.drawGetWidth(p, {
@@ -1111,7 +1180,7 @@ void PaintRow(
 		const auto ownBadge = (!context.search && (flags & Flag::SavedMessages))
 			? Api::TelegaBadges::CurrentType(entry->session().userId())
 			: std::nullopt;
-		paintTelegaPrefix(ownBadge);
+		paintTelegaPrefix({ .badge = ownBadge });
 		if (textWidth > rectForName.width()) {
 			text = st::dialogsNameFont->elided(text, rectForName.width());
 		}
@@ -1136,28 +1205,40 @@ void PaintRow(
 					- st::dialogsMuteIconSkip);
 		}
 		auto badgeWidth = 0;
+		if (history || sublist) {
+			paintTelegaPrefix(::Ui::TelegaBadgesForPeer(from));
+		}
+		auto warning = FitTelegaMark(mark, rectForName.width());
 		if ((history || sublist) && !context.search) {
-			paintTelegaPrefix(from->isUser()
-				? Api::TelegaBadges::CurrentType(peerToUser(from->id))
-				: std::nullopt);
 			const auto widthBefore = rectForName.width();
-			paintPeerBadge(rowName.maxWidth());
+			paintPeerBadge(rowName.maxWidth() + warning.width);
 			badgeWidth = widthBefore - rectForName.width();
 		}
+		if (warning.width && rectForName.width() < warning.width + style::ConvertScale(12)) {
+			warning = FitTelegaMark(mark, rectForName.width());
+		}
+		rectForName.setWidth(rectForName.width() - warning.width);
+		badgeWidth += warning.width;
 		p.setPen(nameColor);
 		rowName.draw(p, {
 			.position = rectForName.topLeft(),
 			.availableWidth = rectForName.width(),
 			.elisionLines = 1,
 		});
+		const auto nameW = std::min(rowName.maxWidth(), rectForName.width());
+		if (warning.width) {
+			PaintTelegaMark(
+				p,
+				context,
+				warning,
+				rectForName.left() + nameW,
+				rectForName.center().y());
+		}
 		if (drawMuteIcon) {
 			const auto &muteIcon = ThreeStateIcon(
 				st::dialogsMuteIcon,
 				context.active,
 				context.selected);
-			const auto nameW = std::min(
-				rowName.maxWidth(),
-				rectForName.width());
 			const auto muteLeft = rectForName.left()
 				+ nameW
 				+ badgeWidth
@@ -1271,6 +1352,42 @@ void PaintRow(
 }
 
 } // namespace
+
+const style::PeerList &MaterialSearchList() {
+	static const auto result = [] {
+		auto list = st::recentPeersList;
+		list.bg = st::dialogsBg;
+		list.item.button.textBg = st::dialogsBg;
+		list.item.nameFg = st::dialogsNameFg;
+		list.item.statusFg = st::windowSubTextFg;
+		return list;
+	}();
+	return result;
+}
+
+QPainterPath MaterialRowPath(QRectF bounds, bool first, bool last) {
+	auto outline = QPainterPath();
+	const auto large = style::ConvertScale(19);
+	const auto small = style::ConvertScale(5);
+	const auto limit = std::min(bounds.width(), bounds.height()) / 2.;
+	const auto top = std::min(float64(first ? large : small), limit);
+	const auto bottom = std::min(float64(last ? large : small), limit);
+	const auto l = bounds.left();
+	const auto r = bounds.right();
+	const auto y = bounds.top();
+	const auto b = bounds.bottom();
+	outline.moveTo(l + top, y);
+	outline.lineTo(r - top, y);
+	outline.quadTo(r, y, r, y + top);
+	outline.lineTo(r, b - bottom);
+	outline.quadTo(r, b, r - bottom, b);
+	outline.lineTo(l + bottom, b);
+	outline.quadTo(l, b, l, b - bottom);
+	outline.lineTo(l, y + top);
+	outline.quadTo(l, y, l + top, y);
+	outline.closeSubpath();
+	return outline;
+}
 
 const style::icon *ChatTypeIcon(not_null<PeerData*> peer) {
 	return ChatTypeIcon(peer, {
@@ -1628,9 +1745,22 @@ void PaintCollapsedRow(
 		const QString &text,
 		int unread,
 		const PaintContext &context) {
-	p.fillRect(
-		QRect{ 0, 0, context.width, st::dialogsImportantBarHeight },
-		context.selected ? st::dialogsBgOver : context.currentBg);
+	const auto geometry = QRect(0, 0, context.width, st::dialogsImportantBarHeight);
+	if (Core::Telega::UseMaterial3Style() && style::MaterialDesign().roundedSelection) {
+		p.fillRect(geometry, context.currentBg);
+		p.save();
+		p.setRenderHint(QPainter::Antialiasing);
+		p.setPen(Qt::NoPen);
+		p.setBrush(context.selected
+			? st::dialogsBgOver->b
+			: QBrush(style::MaterialTone(context.currentBg->color(), st::windowFg->c, .08)));
+		const auto inset = style::ConvertScale(5);
+		const auto radius = style::ConvertScale(14);
+		p.drawRoundedRect(geometry.adjusted(inset, 1, -inset, -1), radius, radius);
+		p.restore();
+	} else {
+		p.fillRect(geometry, context.selected ? st::dialogsBgOver : context.currentBg);
+	}
 
 	row.paintRipple(p, 0, 0, context.width);
 

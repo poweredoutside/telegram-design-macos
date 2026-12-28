@@ -31,6 +31,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/version.h"
 
 #include <QtCore/QOperatingSystemVersion>
+#include <QtCore/QSettings>
 #include <QtWidgets/QApplication>
 #include <QtGui/QDesktopServices>
 #include <QtGui/QWindow>
@@ -160,6 +161,50 @@ void DeleteMyStartLogs() {
 	}
 }
 
+void MigrateAutostartLink() {
+	auto folder = PWSTR(nullptr);
+	const auto result = SHGetKnownFolderPath(
+		FOLDERID_Startup, 0, nullptr, &folder);
+	const auto guard = gsl::finally([&] { CoTaskMemFree(folder); });
+	if (!SUCCEEDED(result)) {
+		return;
+	}
+	const auto path = QString::fromWCharArray(folder) + '\\';
+	const auto previous = path + u"Telegram.lnk"_q;
+	const auto current = path + u"Telega Desktop.lnk"_q;
+	if (!QFile::exists(previous) || QFile::exists(current)) {
+		return;
+	}
+	const auto link = base::WinRT::TryCreateInstance<IShellLink>(CLSID_ShellLink);
+	const auto file = link ? link.try_as<IPersistFile>() : nullptr;
+	if (!file || !SUCCEEDED(file->Load(previous.toStdWString().c_str(), STGM_READ))) {
+		return;
+	}
+	auto target = std::array<wchar_t, MAX_PATH>{};
+	if (!SUCCEEDED(link->GetPath(target.data(), target.size(), nullptr, SLGP_RAWPATH))) {
+		return;
+	}
+	const auto ownPath = QFileInfo(cExeDir() + cExeName()).canonicalFilePath();
+	const auto linkPath = QFileInfo(QString::fromWCharArray(target.data())).canonicalFilePath();
+	if (ownPath.isEmpty() || ownPath.compare(linkPath, Qt::CaseInsensitive) != 0) {
+		return;
+	}
+	auto approval = QSettings(u"HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\"
+		u"CurrentVersion\\Explorer\\StartupApproved\\StartupFolder"_q,
+		QSettings::NativeFormat);
+	const auto state = approval.value(u"Telegram.lnk"_q);
+	if (state.isValid()) {
+		approval.setValue(u"Telega Desktop.lnk"_q, state);
+		approval.sync();
+		if (approval.status() != QSettings::NoError) {
+			return;
+		}
+	}
+	if (QFile::rename(previous, current)) {
+		approval.remove(u"Telegram.lnk"_q);
+	}
+}
+
 bool ManageAppLink(
 		bool create,
 		bool silent,
@@ -190,7 +235,9 @@ bool ManageAppLink(
 	}
 	const auto lnk = QString::fromWCharArray(startupFolder)
 		+ '\\'
-		+ AppFile.utf16()
+		+ ((folderId == FOLDERID_Startup)
+			? AppName
+			: AppFile).utf16()
 		+ u".lnk"_q;
 	if (!create) {
 		QFile::remove(lnk);
@@ -379,6 +426,7 @@ void start() {
 	const auto appUserModelId = AppUserModelId::Id();
 	SetCurrentProcessExplicitAppUserModelID(appUserModelId.c_str());
 	LOG(("AppUserModelID: %1").arg(appUserModelId));
+	MigrateAutostartLink();
 }
 
 void finish() {

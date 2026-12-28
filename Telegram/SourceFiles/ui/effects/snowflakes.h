@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
+#include "core/core_telega_material.h"
 #include "ui/effects/animations.h"
 
 namespace Ui {
@@ -18,6 +19,7 @@ public:
 	void paint(QPainter &p, const QRectF &rect);
 	void setPaused(bool paused);
 	void setBrush(QBrush brush);
+	void setEffect(Core::Telega::EffectSettings settings);
 
 private:
 	enum class Type {
@@ -72,6 +74,9 @@ private:
 		crl::time at = 0;
 	} _paused;
 	QBrush _brush;
+	Core::Telega::EffectSettings _settings;
+	crl::time _lastFrame = 0;
+	float64 _elapsed = 0.;
 
 	QRect _rectToUpdate;
 

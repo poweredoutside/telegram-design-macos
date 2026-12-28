@@ -11,11 +11,16 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "boxes/peers/edit_peer_permissions_box.h"
 #include "core/application.h"
 #include "core/core_settings.h"
+#include "core/core_telega_preferences.h"
 #include "lang/lang_keys.h"
 #include "settings/settings_common.h"
+#include "settings/settings_scroll.h"
 #include "ui/layers/generic_box.h"
 #include "ui/widgets/buttons.h"
 #include "ui/power_saving.h"
+#include "ui/style/style_core_scale.h"
+#include "ui/style/style_material.h"
+#include "ui/wrap/vertical_layout.h"
 #include "ui/vertical_list.h"
 
 #include "styles/style_layers.h"
@@ -34,7 +39,10 @@ void PowerSavingBox(
 		PowerSaving::Flags highlightFlags) {
 	box->setStyle(st::layerBox);
 	box->setTitle(tr::lng_settings_power_title());
-	box->setWidth(st::boxWideWidth);
+	box->setInitScrollCallback([=] { EnableSmoothScrolling(box.get()); });
+	const auto material = Core::Telega::UseMaterial3Style()
+		&& style::MaterialDesign().grouped;
+	box->setWidth(material ? style::ConvertScale(364) : st::boxWideWidth);
 
 	const auto container = box->verticalLayout();
 	const auto ignore = Core::App().settings().ignoreBatterySaving();
@@ -44,10 +52,10 @@ void PowerSavingBox(
 	box->setPinnedToTopContent(
 		object_ptr<Ui::FixedHeightWidget>(box, st::lineWidth));
 
-	const auto subtitle = Ui::AddSubsectionTitle(
-		container,
-		tr::lng_settings_power_subtitle(),
-		st::powerSavingSubtitlePadding);
+	const auto subtitle = material
+		? AddGroupedSettingsHeader(container, tr::lng_settings_power_subtitle()).get()
+		: Ui::AddSubsectionTitle(container, tr::lng_settings_power_subtitle(),
+			st::powerSavingSubtitlePadding).get();
 
 	struct State {
 		rpl::variable<QString> forceDisabledMessage;
@@ -65,20 +73,37 @@ void PowerSavingBox(
 
 	const auto controlsRaw = checkboxes.data();
 	const auto highlightWidgetRaw = highlightWidget.data();
-	box->addRow(std::move(checkboxes), style::margins());
+	const auto inset = material ? style::ConvertScale(10) : 0;
+	box->addRow(std::move(checkboxes), style::margins(inset, 0, inset, 0));
+	if (material) {
+		FinishGroupedSettingsRows(
+			static_cast<Ui::VerticalLayout*>(controlsRaw), &st::boxBg);
+	}
 
 	auto automatic = (Ui::SettingsButton*)nullptr;
 	if (batterySaving.has_value()) {
-		Ui::AddSkip(container);
-		Ui::AddDivider(container);
-		Ui::AddSkip(container);
-		automatic = container->add(object_ptr<Ui::SettingsButton>(
-			container,
+		auto rows = container.get();
+		if (material) {
+			rows = container->add(object_ptr<Ui::VerticalLayout>(container),
+				style::margins(inset, style::ConvertScale(18), inset, 0),
+				style::al_justify);
+		} else {
+			Ui::AddSkip(container);
+			Ui::AddDivider(container);
+			Ui::AddSkip(container);
+		}
+		automatic = rows->add(object_ptr<Ui::SettingsButton>(
+			rows,
 			tr::lng_settings_power_auto(),
-			st::powerSavingButtonNoIcon
+			material ? st::macSettingsPageButtonNoIcon : st::powerSavingButtonNoIcon
 		))->toggleOn(rpl::single(!ignore));
-		Ui::AddSkip(container);
-		Ui::AddDividerText(container, tr::lng_settings_power_auto_about());
+		if (material) {
+			FinishGroupedSettingsRows(rows, &st::boxBg);
+			AddGroupedSettingsFooter(container, tr::lng_settings_power_auto_about());
+		} else {
+			Ui::AddSkip(container);
+			Ui::AddDividerText(container, tr::lng_settings_power_auto_about());
+		}
 
 		state->forceDisabledMessage = rpl::combine(
 			automatic->toggledValue(),
@@ -181,6 +206,15 @@ EditFlagsDescriptor<PowerSaving::Flags> PowerSavingLabels() {
 			&st::menuIconStartStream,
 		},
 	};
+	static const auto materialButton = [] {
+		auto result = st::powerSavingButton;
+		result.textBg = st::transparent;
+		result.padding = style::margins(style::ConvertScale(47),
+			style::ConvertScale(9), style::ConvertScale(12), style::ConvertScale(9));
+		result.iconLeft = style::ConvertScale(12);
+		result.toggleSkip = style::ConvertScale(12);
+		return result;
+	}();
 	return { .labels = {
 		{ tr::lng_settings_power_stickers(), std::move(stickers) },
 		{ tr::lng_settings_power_emoji(), std::move(emoji) },
@@ -188,7 +222,9 @@ EditFlagsDescriptor<PowerSaving::Flags> PowerSavingLabels() {
 		{ std::nullopt, std::move(calls) },
 		{ std::nullopt, std::move(animations) },
 	},
-		.st = &st::powerSavingButton,
+		.st = (Core::Telega::UseMaterial3Style() && style::MaterialDesign().grouped)
+			? &materialButton
+			: &st::powerSavingButton,
 		.roundNestedCheckboxes = true,
 	};
 }

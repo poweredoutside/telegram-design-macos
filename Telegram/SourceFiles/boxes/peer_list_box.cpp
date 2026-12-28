@@ -40,6 +40,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/ui_utility.h"
 
 #include "styles/style_boxes.h"
+#include "dialogs/ui/dialogs_layout.h"
+#include "ui/style/style_material.h"
 #include "styles/style_dialogs.h"
 #include "styles/style_layers.h"
 #include "styles/style_widgets.h"
@@ -2156,6 +2158,7 @@ crl::time PeerListContent::paintRow(
 
 	const auto activeElement = (active.index == index) ? active.element : 0;
 	if (_rowsScrollCache.scrolling()
+		&& &_st != &Dialogs::Ui::MaterialSearchList()
 		&& !selected
 		&& !activeElement
 		&& !row->elementsAnimating()
@@ -2204,13 +2207,22 @@ void PeerListContent::paintRowContent(
 	if (opacity < 1.) {
 		p.setOpacity(opacity);
 	}
-	const auto guard = gsl::finally([&] {
-		if (opacity < 1.) {
-			p.setOpacity(1.);
-		}
-	});
+	p.save();
+	const auto guard = gsl::finally([&] { p.restore(); });
 
-	if (selected || !Ui::BoxUsesCustomBackground(this)) {
+	if (&_st == &Dialogs::Ui::MaterialSearchList()) {
+		const auto bounds = QRect(0, 0, outerWidth, _rowHeight);
+		p.fillRect(bounds, st::dialogsBg);
+		const auto inset = style::ConvertScale(8);
+		const auto path = Dialogs::Ui::MaterialRowPath(
+			bounds.adjusted(inset, 1, -inset, -1),
+			index.value == 0, index.value + 1 == shownRowsCount());
+		p.setRenderHint(QPainter::Antialiasing);
+		p.fillPath(path, selected || &st == &st::recentPeersItemActive
+			? bg->c
+			: style::MaterialTone(st::dialogsBg->c, st::windowFg->c, .055));
+		p.setClipPath(path, Qt::IntersectClip);
+	} else if (selected || !Ui::BoxUsesCustomBackground(this)) {
 		p.fillRect(0, 0, outerWidth, _rowHeight, bg);
 	}
 	row->paintRipple(p, st, 0, 0, outerWidth);

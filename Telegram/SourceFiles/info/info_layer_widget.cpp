@@ -8,11 +8,15 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "info/info_layer_widget.h"
 
 #include "core/application.h"
+#include "data/data_peer.h"
 #include "info/info_content_widget.h"
 #include "info/info_controller.h"
 #include "info/info_memento.h"
 #include "info/info_top_bar.h"
 #include "main/main_session.h"
+#include "settings/sections/settings_folders.h"
+#include "settings/sections/settings_premium.h"
+#include "settings/sections/settings_sidebar.h"
 #include "ui/widgets/buttons.h"
 #include "ui/cached_round_corners.h"
 #include "ui/focus_persister.h"
@@ -29,6 +33,20 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtGui/QPainterPath>
 
 namespace Info {
+namespace {
+
+bool IsMaterialDetail(not_null<Controller*> controller) {
+	const auto section = controller->section();
+	return (section.type() == Section::Type::Settings
+		&& (section.settingsType() == ::Settings::PremiumId()
+			|| section.settingsType() == ::Settings::FoldersId()))
+		|| (section.type() == Section::Type::Stories
+			&& controller->storiesPeer()
+			&& controller->storiesPeer()->isSelf()
+			&& !controller->storiesAlbumId());
+}
+
+} // namespace
 
 LayerWidget::LayerWidget(
 	not_null<Window::SessionController*> controller,
@@ -94,6 +112,14 @@ void LayerWidget::floatPlayerDoubleClickEvent(
 
 void LayerWidget::setupHeightConsumers() {
 	Expects(_contentWrap != nullptr);
+
+	if (style::MaterialDesign().enabled) {
+		_contentWrap->contentChanged() | rpl::on_next([=] {
+			if (parentWidget() && _contentWrap) {
+				parentResized();
+			}
+		}, lifetime());
+	}
 
 	_contentWrap->scrollTillBottomChanges(
 	) | rpl::filter([this] {
@@ -174,7 +200,9 @@ void LayerWidget::parentResized() {
 
 	auto parentSize = parentWidget()->size();
 	auto parentWidth = parentSize.width();
-	if (parentWidth < MinimalSupportedWidth()) {
+	const auto keepSettingsLayer = style::MaterialDesign().enabled
+		&& _contentWrap->containsSettings();
+	if (parentWidth < MinimalSupportedWidth() && !keepSettingsLayer) {
 		Ui::FocusPersister persister(this);
 		restoreFloatPlayerDelegate();
 		unregisterActiveLayerSection();
@@ -209,7 +237,18 @@ void LayerWidget::parentResized() {
 	//} else if (_controller->canShowThirdSectionWithoutResize()) {
 	//	takeToThirdSection();
 	} else {
-		resizeToWidth(MaxVisibleSize(parentSize).width());
+		const auto available = std::max(1, parentWidth - 2 * st::infoMinimalLayerMargin);
+		updateSettingsSidebar(available);
+		const auto detail = style::MaterialDesign().enabled
+			&& IsMaterialDetail(_contentWrap->controller());
+		const auto preferred = detail
+			? style::ConvertScale(896)
+			: _settingsSidebar
+			? style::ConvertScale(1120)
+			: hasMaterialSettings()
+			? style::ConvertScale(640)
+			: st::infoDesiredWidth;
+		resizeToWidth(std::min(available, preferred));
 	}
 }
 
@@ -284,6 +323,36 @@ QSize LayerWidget::MaxVisibleSize(QSize parent) {
 		parent.height() - top);
 }
 
+bool LayerWidget::hasMaterialSettings() const {
+	return style::MaterialDesign().enabled
+		&& _contentWrap
+		&& (_contentWrap->controller()->section().type() == Section::Type::Settings)
+		&& !IsMaterialDetail(_contentWrap->controller());
+}
+
+int LayerWidget::MaterialSidebarMinWidth() {
+	return style::ConvertScale(760);
+}
+
+void LayerWidget::updateSettingsSidebar(int available) {
+	if (!hasMaterialSettings() || available < MaterialSidebarMinWidth()) {
+		_settingsSidebar.destroy();
+	} else if (!_settingsSidebar) {
+		_settingsSidebar.create(this, _controller, nullptr, [] {}, nullptr,
+			[=](::Settings::Type type) {
+				auto memento = Memento(
+					Settings::Tag{ _controller->session().user() },
+					Section(type));
+				_contentWrap->showInternal(&memento, Window::SectionShow(
+					type == ::Settings::FoldersId()
+						? Window::SectionShow::Way::Forward
+						: Window::SectionShow::Way::ClearStack,
+					anim::type::instant));
+			});
+		_settingsSidebar->show();
+	}
+}
+
 int LayerWidget::resizeGetHeight(int newWidth) {
 	if (!parentWidget() || !_contentWrap || !newWidth) {
 		return 0;
@@ -302,9 +371,12 @@ int LayerWidget::resizeGetHeight(int newWidth) {
 			if (style::MaterialDesign().enabled) {
 				const auto settings = _contentWrap->controller()->section().type()
 					== Section::Type::Settings;
-				if (settings && !newGeometry.isEmpty()) {
+				const auto profile = _contentWrap->controller()->section().type()
+					== Section::Type::Profile
+					|| IsMaterialDetail(_contentWrap->controller());
+				if ((settings || profile) && !newGeometry.isEmpty()) {
 					auto outline = QPainterPath();
-					const auto radius = style::ConvertScale(20);
+					const auto radius = style::ConvertScale(settings ? 28 : 24);
 					outline.addRoundedRect(
 						QRect(QPoint(), newGeometry.size()), radius, radius);
 					setMask(QRegion(outline.toFillPolygon().toPolygon()));
@@ -329,8 +401,30 @@ QRect LayerWidget::countGeometry(int newWidth) {
 	const auto windowHeight = parentSize.height();
 	const auto maxVisibleHeight = MaxVisibleSize(parentSize).height();
 	const auto newLeft = (windowWidth - newWidth) / 2;
-	const auto newTop = windowHeight - maxVisibleHeight;
-	const auto newBottom = newTop;
+	const auto margin = windowHeight - maxVisibleHeight;
+	if (style::MaterialDesign().enabled
+		&& IsMaterialDetail(_contentWrap->controller())) {
+		const auto height = std::min(
+			style::ConvertScale(632), windowHeight - 2 * margin);
+		_contentWrap->updateGeometry(
+			QRect(0, 0, newWidth, height), false, true, 0, height);
+		return QRect(newLeft, (windowHeight - height) / 2, newWidth, height);
+	}
+	if (_settingsSidebar && hasMaterialSettings()) {
+		const auto side = style::ConvertScale(205);
+		const auto padding = style::ConvertScale(12);
+		const auto height = std::min(
+			style::ConvertScale(632), windowHeight - 2 * margin);
+		_settingsSidebar->setGeometry(style::rtlrect(
+			padding, padding, side, std::max(0, height - 2 * padding), newWidth));
+		const auto content = style::rtlrect(
+			side + 2 * padding, 0, newWidth - side - 2 * padding, height,
+			newWidth);
+		_contentWrap->updateGeometry(content, false, true, 0, height);
+		return QRect(newLeft, (windowHeight - height) / 2, newWidth, height);
+	}
+	const auto newTop = margin;
+	const auto newBottom = margin;
 
 	const auto bottomRadius = st::boxRadius;
 	// Top rounding is included in _contentWrapHeight.

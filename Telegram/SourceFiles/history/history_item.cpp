@@ -110,19 +110,26 @@ template <typename T>
 	return PreparedServiceText();
 };
 
+[[nodiscard]] bool KeepIncomingTtlMedia(not_null<HistoryItem*> item) {
+	return !item->out()
+		&& item->history()->owner().messageArchive().enabled(
+			Data::ArchiveOption::KeepOnce);
+}
+
 [[nodiscard]] bool ShowTtlMediaAsExpired(
 		not_null<HistoryItem*> item,
 		const MTPMessageMedia &media) {
 	if (item->out() || item->hasUnreadMediaFlag()) {
 		return false;
 	}
-	return media.match([](const MTPDmessageMediaPhoto &data) {
+	const auto timed = media.match([](const MTPDmessageMediaPhoto &data) {
 		return data.vttl_seconds().has_value();
 	}, [](const MTPDmessageMediaDocument &data) {
 		return data.vttl_seconds().has_value();
 	}, [](const auto &) {
 		return false;
 	});
+	return timed && !KeepIncomingTtlMedia(item);
 }
 
 template <typename T>
@@ -634,6 +641,9 @@ HistoryItem::HistoryItem(
 			setMedia(*media);
 		}
 		if (const auto media = _media.get()) {
+			if (media->ttlSeconds() && KeepIncomingTtlMedia(this)) {
+				_flags |= MessageFlag::MediaIsUnread;
+			}
 			if (media->ttlSeconds()
 				&& hasUnreadMediaFlag()
 				&& isTtlCoveredMedia()) {
@@ -1942,6 +1952,9 @@ TimeId HistoryItem::mediaDestroyAt() const {
 }
 
 void HistoryItem::markMediaAndMentionRead() {
+	if (_media && _media->ttlSeconds() && KeepIncomingTtlMedia(this)) {
+		return;
+	}
 	const auto wasUnreadMedia = isUnreadMedia();
 	_flags &= ~MessageFlag::MediaIsUnread;
 
@@ -1998,6 +2011,10 @@ void HistoryItem::markPollVotesRead() {
 }
 
 bool HistoryItem::markContentsRead(bool fromThisClient) {
+	const auto keepOnce = fromThisClient
+		&& isIncomingUnreadMedia()
+		&& _media->ttlSeconds()
+		&& KeepIncomingTtlMedia(this);
 	auto result = false;
 	if (hasUnreadReaction()) {
 		if (fromThisClient) {
@@ -2006,7 +2023,7 @@ bool HistoryItem::markContentsRead(bool fromThisClient) {
 		markReactionsRead();
 		result = true;
 	}
-	if (isUnreadMention() || isIncomingUnreadMedia()) {
+	if (!keepOnce && (isUnreadMention() || isIncomingUnreadMedia())) {
 		markMediaAndMentionRead();
 		result = true;
 	}
@@ -2014,7 +2031,7 @@ bool HistoryItem::markContentsRead(bool fromThisClient) {
 		markPollVotesRead();
 		result = true;
 	}
-	return result;
+	return result && !keepOnce;
 }
 
 void HistoryItem::setIsPinned(bool pinned) {
@@ -3132,6 +3149,14 @@ void HistoryItem::clearMediaAsExpired() {
 		return;
 	}
 	unarmMediaDestroy();
+	if (KeepIncomingTtlMedia(this)) {
+		if (const auto timer = Get<HistoryServiceSelfDestruct>()) {
+			timer->destructAt = TimeId();
+		}
+		_flags |= MessageFlag::MediaIsUnread;
+		_history->owner().requestItemRepaint(this);
+		return;
+	}
 	auto &owner = _history->owner();
 	const auto wasServiceMessage = _isServiceMessage;
 	if (const auto document = media->document()) {
@@ -3550,9 +3575,10 @@ bool HistoryItem::allowsMediaDownloadControls() const {
 }
 
 bool HistoryItem::canDelete() const {
-	if (isSponsored()
-		|| (isLocal() && _history->owner().messageArchive().isDeleted(fullId()))) {
+	if (isSponsored()) {
 		return false;
+	} else if (isLocal() && _history->owner().messageArchive().isDeleted(fullId())) {
+		return true;
 	} else if (isEphemeral()) {
 		return false;
 	} else if (IsStoryMsgId(id)) {
@@ -3634,7 +3660,8 @@ bool HistoryItem::canBeSelected() const {
 			&& isRegular()
 			&& canDelete();
 	}
-	return (isRegular() || isEphemeral())
+	return (isRegular() || isEphemeral()
+		|| (isLocal() && _history->owner().messageArchive().isDeleted(fullId())))
 		&& !IsAnchoredEphemeral(this);
 }
 
@@ -5716,6 +5743,13 @@ void HistoryItem::createComponents(const MTPDmessage &data) {
 }
 
 void HistoryItem::refreshMedia(const MTPMessageMedia *media) {
+	if (_media
+		&& _media->ttlSeconds()
+		&& media
+		&& KeepIncomingTtlMedia(this)
+		&& CheckMessageMedia(*media) == MediaCheckResult::HasExpiredMediaTimeToLive) {
+		return;
+	}
 	const auto was = (_media != nullptr);
 	if (const auto invoice = was ? _media->invoice() : nullptr) {
 		if (HasExtendedMedia(*invoice)) {
@@ -8542,7 +8576,10 @@ void HistoryItem::applyMediaContentsRead(TimeId readDate) {
 		return;
 	}
 	const auto now = base::unixtime::now();
-	if (media->ttlSecondsSingleView() || !readDate || readDate + ttl <= now) {
+	if (KeepIncomingTtlMedia(this)
+		|| media->ttlSecondsSingleView()
+		|| !readDate
+		|| readDate + ttl <= now) {
 		clearMediaAsExpired();
 	} else {
 		AddComponents(HistoryServiceSelfDestruct::Bit());

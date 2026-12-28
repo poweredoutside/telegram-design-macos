@@ -33,6 +33,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/storage_media_prepare.h"
 #include "ui/boxes/confirm_box.h"
 #include "ui/painter.h"
+#include "ui/style/style_material.h"
 #include "ui/widgets/menu/menu_add_action_callback_factory.h"
 #include "ui/widgets/popup_menu.h"
 #include "ui/wrap/slide_wrap.h"
@@ -133,6 +134,13 @@ void FiltersMenu::setup() {
 	_menu.setAccessibleName(tr::lng_main_menu(tr::now));
 	_menu.setVisible(!Core::Telega::UseMacOSStyle());
 
+	const auto material = Core::Telega::UseMaterial3Style();
+	if (material) {
+		_footer = Ui::CreateChild<Ui::VerticalLayout>(&_outer);
+		_container->heightValue() | rpl::on_next([=] {
+			_outer.update();
+		}, _outer.lifetime());
+	}
 	_outer.setAttribute(Qt::WA_OpaquePaintEvent);
 	_outer.show();
 
@@ -148,6 +156,24 @@ void FiltersMenu::setup() {
 		p.setPen(Qt::NoPen);
 		p.setBrush(st::windowFiltersButton.textBg);
 		p.drawRect(clip);
+		if (material) {
+			p.fillRect(clip, st::windowBg);
+			const auto inset = style::ConvertScale(5);
+			const auto footerY = _footer->y();
+			const auto radius = style::ConvertScale(21);
+			const auto bottom = std::min(
+				_scroll.y() + _container->height() + inset,
+				footerY - inset);
+			p.setRenderHint(QPainter::Antialiasing);
+			p.setBrush(style::MaterialTone(st::windowBg->c, st::windowFg->c, .055));
+			const auto width = _outer.width() - 2 * inset;
+			if (bottom > inset && width > 0) {
+				p.drawRoundedRect(inset, inset, width, bottom - inset, radius, radius);
+			}
+			if (_footer->height() > 0 && width > 0) {
+				p.drawRoundedRect(inset, footerY, width, _footer->height(), radius, radius);
+			}
+		}
 	}, _outer.lifetime());
 
 	_parent->heightValue(
@@ -157,7 +183,12 @@ void FiltersMenu::setup() {
 		_menu.resizeToWidth(width);
 		_menu.move(0, 0);
 		const auto top = Core::Telega::UseMacOSStyle() ? 8 : _menu.height();
-		_scroll.setGeometry({ 0, top, width, std::max(0, height - top) });
+		const auto reserve = material ? _menu.height() + style::ConvertScale(12) : 0;
+		_scroll.setGeometry({ 0, top, width, std::max(0, height - top - reserve) });
+		if (material) {
+			_footer->resizeToWidth(width);
+			_footer->move(0, std::max(top, height - reserve + style::ConvertScale(6)));
+		}
 		_container->resizeToWidth(width);
 		_container->move(0, 0);
 	}, _outer.lifetime());
@@ -206,7 +237,7 @@ void FiltersMenu::setup() {
 			return;
 		}
 		_setup = prepareButton(
-			_container,
+			_footer ? _footer : _container.get(),
 			-1,
 			{ TextWithEntities{ tr::lng_filters_setup(tr::now) } },
 			Ui::FilterIcon::Edit);
@@ -541,7 +572,7 @@ void FiltersMenu::setupList() {
 		}, indicator->lifetime());
 	}
 	_setup = prepareButton(
-		_container,
+		_footer ? _footer : _container.get(),
 		-1,
 		{ TextWithEntities{ tr::lng_filters_setup(tr::now) } },
 		Ui::FilterIcon::Edit);

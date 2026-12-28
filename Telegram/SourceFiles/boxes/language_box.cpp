@@ -12,6 +12,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "boxes/premium_preview_box.h"
 #include "boxes/translate_box.h"
 #include "core/application.h"
+#include "core/core_telega_preferences.h"
 #include "data/data_peer_values.h"
 #include "lang/lang_cloud_manager.h"
 #include "lang/lang_instance.h"
@@ -21,6 +22,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mainwindow.h"
 #include "platform/platform_translate_provider.h"
 #include "settings/settings_common.h"
+#include "settings/settings_scroll.h"
 #include "spellcheck/spellcheck_types.h"
 #include "storage/localstorage.h"
 #include "ui/accessible/ui_accessible_item.h"
@@ -30,6 +32,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/text/text_entity.h"
 #include "ui/text/text_options.h"
 #include "ui/toast/toast.h"
+#include "ui/style/style_core_scale.h"
+#include "ui/style/style_material.h"
 #include "ui/widgets/box_content_divider.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/checkbox.h"
@@ -981,6 +985,8 @@ void Rows::paintEvent(QPaintEvent *e) {
 		+ st::passportRowPadding.left();
 	const auto availableWidth = countAvailableWidth();
 	const auto menu = menuToggleArea();
+	const auto material = Core::Telega::UseMaterial3Style()
+		&& style::MaterialDesign().grouped;
 	const auto selectedIndex = (_menuShownIndex >= 0)
 		? _menuShownIndex
 		: indexFromSelection(!v::is_null(_pressed) ? _pressed : _selected);
@@ -996,7 +1002,23 @@ void Rows::paintEvent(QPaintEvent *e) {
 		const auto guard = gsl::finally([&] { p.translate(0, -row.top); });
 
 		const auto selected = (selectedIndex == i);
-		if (selected && !row.removed) {
+		if (material) {
+			const auto inset = style::ConvertScale(10);
+			const auto rect = QRect(inset, 0, width() - 2 * inset,
+				row.height - st::lineWidth);
+			const auto radius = style::ConvertScale(18);
+			p.setRenderHint(QPainter::Antialiasing);
+			p.setPen(Qt::NoPen);
+			p.setBrush(style::MaterialTone(st::boxBg->c, st::windowFg->c,
+				selected && !row.removed ? .11 : .06));
+			p.drawRoundedRect(rect, radius, radius);
+			if (i > 0) {
+				p.drawRect(rect.adjusted(0, 0, 0, -rect.height() + radius));
+			}
+			if (i + 1 < till) {
+				p.drawRect(rect.adjusted(0, rect.height() - radius, 0, 0));
+			}
+		} else if (selected && !row.removed) {
 			p.fillRect(0, 0, width(), row.height, st::windowBgOver);
 		}
 
@@ -1467,6 +1489,9 @@ void LanguageBox::prepare() {
 	addButton(tr::lng_box_ok(), [=] { closeBox(); });
 
 	setTitle(tr::lng_languages());
+	const auto boxWidth = Core::Telega::UseMaterial3Style()
+		? style::ConvertScale(320)
+		: st::boxWidth;
 
 	const auto topContainer = Ui::CreateChild<Ui::VerticalLayout>(this);
 	setupTop(topContainer);
@@ -1475,7 +1500,7 @@ void LanguageBox::prepare() {
 			topContainer,
 			st::defaultMultiSelect,
 			tr::lng_participant_filter()));
-	topContainer->resizeToWidth(st::boxWidth);
+	topContainer->resizeToWidth(boxWidth);
 
 	using namespace rpl::mappers;
 
@@ -1484,7 +1509,8 @@ void LanguageBox::prepare() {
 		object_ptr<Content>(this, recent, official),
 		st::boxScroll,
 		topContainer->height());
-	inner->resizeToWidth(st::boxWidth);
+	Settings::EnableSmoothScrolling(this);
+	inner->resizeToWidth(boxWidth);
 
 	const auto max = lifetime().make_state<int>(0);
 	rpl::combine(
@@ -1493,7 +1519,7 @@ void LanguageBox::prepare() {
 		_1 + _2
 	) | rpl::on_next([=](int height) {
 		accumulate_max(*max, height);
-		setDimensions(st::boxWidth, std::min(*max, st::boxMaxListHeight));
+		setDimensions(boxWidth, std::min(*max, st::boxMaxListHeight));
 	}, inner->lifetime());
 	topContainer->heightValue(
 	) | rpl::on_next([=](int height) {
@@ -1554,10 +1580,17 @@ void LanguageBox::showFinished() {
 	}
 }
 
-void LanguageBox::setupTop(not_null<Ui::VerticalLayout*> container) {
+void LanguageBox::setupTop(not_null<Ui::VerticalLayout*> outer) {
 	if (!_controller) {
 		return;
 	}
+	const auto material = Core::Telega::UseMaterial3Style()
+		&& style::MaterialDesign().grouped;
+	const auto inset = style::ConvertScale(10);
+	const auto container = material
+		? outer->add(object_ptr<Ui::VerticalLayout>(outer),
+			style::margins(inset, 0, inset, 0), style::al_justify)
+		: outer.get();
 	const auto translateEnabled = container->add(
 		object_ptr<Ui::SettingsButton>(
 			container,
@@ -1661,7 +1694,7 @@ void LanguageBox::setupTop(not_null<Ui::VerticalLayout*> container) {
 		) | rpl::map([](const Languages &list) {
 			return (list.size() > 1)
 				? tr::lng_languages_count(tr::now, lt_count, list.size())
-				: Ui::LanguageName(list.front());
+				: list.empty() ? QString() : Ui::LanguageName(list.front());
 		}),
 		st::settingsButtonNoIcon);
 	_doNotTranslateButton = translateSkip;
@@ -1669,8 +1702,14 @@ void LanguageBox::setupTop(not_null<Ui::VerticalLayout*> container) {
 	translateSkip->setClickedCallback([=] {
 		uiShow()->showBox(Ui::EditSkipTranslationLanguages());
 	});
-	Ui::AddSkip(container);
-	Ui::AddDividerText(container, tr::lng_translate_settings_about());
+	if (material) {
+		Settings::FinishGroupedSettingsRows(container, &st::boxBg);
+		Settings::AddGroupedSettingsFooter(outer, tr::lng_translate_settings_about());
+		Ui::AddSkip(outer, style::ConvertScale(10));
+	} else {
+		Ui::AddSkip(container);
+		Ui::AddDividerText(container, tr::lng_translate_settings_about());
+	}
 }
 
 void LanguageBox::keyPressEvent(QKeyEvent *e) {

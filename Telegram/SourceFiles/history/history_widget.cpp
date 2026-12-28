@@ -81,6 +81,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_forum_topic.h"
 #include "data/data_group_call.h"
 #include "data/data_histories.h"
+#include "data/data_message_archive.h"
 #include "data/data_message_reactions.h"
 #include "data/data_peer_values.h" // Data::AmPremiumValue.
 #include "data/data_photo.h"
@@ -98,6 +99,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/view/controls/history_view_bot_menu_hold.h"
 #include "history/view/controls/history_view_channel_bar.h"
 #include "history/view/controls/history_view_characters_limit.h"
+#include "history/view/history_view_empty_chat.h"
 #include "history/view/controls/history_view_compose_ai_button.h"
 #include "history/view/controls/history_view_compose_ai_tooltip.h"
 #include "history/view/controls/history_view_compose_search.h"
@@ -673,6 +675,9 @@ HistoryWidget::HistoryWidget(
 
 	_fieldBarCancel->hide();
 
+	if (Core::Telega::UseMaterial3Style()) {
+		_emptyChat = HistoryView::CreateEmptyChat(this, controller);
+	}
 	_topBar->hide();
 	_scroll->hide();
 	_kbScroll->hide();
@@ -1286,6 +1291,12 @@ HistoryWidget::HistoryWidget(
 	_topBar->forwardSelectionRequest(
 	) | rpl::on_next([=] {
 		forwardSelected();
+	}, _topBar->lifetime());
+	_topBar->snapshotSelectionRequest(
+	) | rpl::on_next([=] {
+		if (_list) {
+			_list->showSelectedSnapshot();
+		}
 	}, _topBar->lifetime());
 	_topBar->deleteSelectionRequest(
 	) | rpl::on_next([=] {
@@ -2399,6 +2410,9 @@ void HistoryWidget::applyInlineBotQuery(UserData *bot, const QString &query) {
 void HistoryWidget::orderWidgets() {
 	_voiceRecordBar->raise();
 	_send->raise();
+	if (_charsLimitation) {
+		_charsLimitation->raise();
+	}
 	_aiButton->raise();
 	_sendAsFile->raise();
 	_expand->raise();
@@ -4548,7 +4562,13 @@ void HistoryWidget::updateControlsVisibility() {
 	}
 	if (!_history || _showAnimation) {
 		hideChildWidgets();
+		if (_emptyChat && !_showAnimation) {
+			_emptyChat->show();
+		}
 		return;
+	}
+	if (_emptyChat) {
+		_emptyChat->hide();
 	}
 
 	if (_scroll->isHidden()) {
@@ -10926,7 +10946,10 @@ void HistoryWidget::checkCharsLimitation() {
 				this,
 				_send.get(),
 				style::al_bottom);
-			_charsLimitation->show();
+			_send->shownValue(
+			) | rpl::on_next([=](bool shown) {
+				_charsLimitation->setVisible(shown);
+			}, _charsLimitation->lifetime());
 		}
 		_charsLimitation->setLeft(remove > 0 ? remove : -count);
 	} else {
@@ -11529,7 +11552,10 @@ void HistoryWidget::confirmDeleteSelected() {
 		ids.push_back(item->fullId());
 	}
 	const auto items = session().data().idsToItems(ids);
-	if (ephemeral.empty() && CanCreateModerateMessagesBox(items)) {
+	const auto hasArchived = ranges::any_of(ids, [&](FullMsgId id) {
+		return session().data().messageArchive().isDeleted(id);
+	});
+	if (!hasArchived && ephemeral.empty() && CanCreateModerateMessagesBox(items)) {
 		const auto opt = DefaultModerateMessagesBoxOptions();
 		controller()->show(Box(
 			CreateModerateMessagesBox,
@@ -12233,7 +12259,7 @@ void HistoryWidget::paintEvent(QPaintEvent *e) {
 				drawField(p, clip);
 			}
 		}
-	} else if (!Core::Telega::UseWindows11Style()) {
+	} else if (!_emptyChat && !Core::Telega::UseWindows11Style()) {
 		const auto w = 0
 			+ st::msgServiceFont->width(tr::lng_willbe_history(tr::now))
 			+ st::msgPadding.left()

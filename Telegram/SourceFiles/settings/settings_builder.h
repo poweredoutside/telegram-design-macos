@@ -147,7 +147,7 @@ public:
 	explicit SectionBuilder(BuildContext context);
 
 	void add(FnMut<void(const BuildContext &ctx)> method);
-	void enableGroupedLayout();
+	void enableGroupedLayout(bool fullWidth = false);
 	[[nodiscard]] bool groupedLayout() const;
 	void group(FnMut<void()> method);
 

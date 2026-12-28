@@ -16,6 +16,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "chat_helpers/message_field.h" // PaidSendButtonText
 #include "core/click_handler_types.h"
 #include "core/core_telega_preferences.h"
+#include "ui/style/style_material.h"
 #include "core/ui_integration.h"
 #include "data/business/data_business_chatbots.h"
 #include "data/notify/data_notify_settings.h"
@@ -128,9 +129,10 @@ void PaintContactBarGlass(
 
 [[nodiscard]] QMargins BusinessBotMargins() {
 	const auto unigram = Core::Telega::UseWindows11Style();
-	const auto edge = style::ConvertScale(unigram ? 8 : kBusinessBotInset);
+	const auto floating = unigram || Core::Telega::UseMaterial3Style();
+	const auto edge = style::ConvertScale(floating ? 8 : kBusinessBotInset);
 	const auto vertical = style::ConvertScale(kBusinessBotVerticalInset);
-	return unigram
+	return floating
 		? QMargins(edge, 0, edge, style::ConvertScale(4))
 		: QMargins(edge, vertical, edge, vertical);
 }
@@ -1560,7 +1562,8 @@ void BusinessBotStatus::Bar::showMenu() {
 void BusinessBotStatus::Bar::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
 	const auto area = rect().marginsRemoved(BusinessBotMargins());
-	if (Core::Telega::UseWindows11Style()) {
+	const auto material = Core::Telega::UseMaterial3Style();
+	if (material || Core::Telega::UseWindows11Style()) {
 		Window::Theme::ObserveLiveWallpaper(this);
 		const auto content = _window->content();
 		const auto origin = mapTo(_backgroundHost.get(), QPoint())
@@ -1578,9 +1581,17 @@ void BusinessBotStatus::Bar::paintEvent(QPaintEvent *e) {
 		if (!area.isEmpty() && e->rect().intersects(area)) {
 			p.setRenderHint(QPainter::Antialiasing);
 			p.setPen(Qt::NoPen);
-			p.setBrush(st::topBarBg->c);
-			const auto radius = area.height() / 2.;
+			p.setBrush(material
+				? style::MaterialTone(st::topBarBg->c, st::windowActiveTextFg->c, .07)
+				: st::topBarBg->c);
+			const auto radius = material ? style::ConvertScale(16) : area.height() / 2.;
 			p.drawRoundedRect(area, radius, radius);
+			if (material) {
+				const auto top = QRect(area.x(), area.y(), area.width(), area.height() / 2);
+				p.fillRect(top, p.brush());
+				p.fillRect(top.x(), top.y(), top.width(), st::lineWidth,
+					style::MaterialTone(st::topBarBg->c, st::windowFg->c, .14));
+			}
 		}
 		return;
 	}

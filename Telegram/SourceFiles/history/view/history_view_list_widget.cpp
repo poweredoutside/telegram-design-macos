@@ -39,6 +39,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_photo.h"
 #include "data/data_poll.h"
 #include "data/data_session.h"
+#include "data/data_message_archive.h"
 #include "data/data_user.h"
 #include "dialogs/ui/dialogs_video_userpic.h"
 #include "iv/iv_rich_message_html_export.h"
@@ -2079,7 +2080,8 @@ bool ListWidget::isGoodForSelection(
 		SelectedMap &applyTo,
 		not_null<HistoryItem*> item,
 		int &totalCount) const {
-	if (!_delegate->listIsItemGoodForSelection(item)) {
+	if (!_delegate->listIsItemGoodForSelection(item)
+		|| (_chooseForReportReason && item->isLocal())) {
 		return false;
 	}
 	if (!applyTo.contains(item->fullId())) {
@@ -4602,6 +4604,9 @@ void ListWidget::validateTrippleClickStartTime() {
 }
 
 void ListWidget::contextMenuEvent(QContextMenuEvent *e) {
+	if (showArchivedMessageMenu(e)) {
+		return;
+	}
 	if (e->reason() == QContextMenuEvent::Mouse) {
 		mouseActionUpdate(e->globalPos());
 	}
@@ -4637,7 +4642,55 @@ void ListWidget::contextMenuEvent(QContextMenuEvent *e) {
 	_widgetSelection->watch(_menu.get());
 }
 
+bool ListWidget::showArchivedMessageMenu(QContextMenuEvent *e) {
+	if (!controllerOrNull()) {
+		return false;
+	}
+	const auto point = mapFromGlobal(e->globalPos());
+	const auto view = (e->reason() != QContextMenuEvent::Keyboard)
+		&& rect().contains(point)
+		? lookupItemByY(point.y())
+		: nullptr;
+	const auto item = (e->reason() == QContextMenuEvent::Keyboard)
+		? _accessibilityFocusedItem
+		: view ? view->data().get() : nullptr;
+	if (!item || !session().data().messageArchive().isDeleted(item->fullId())) {
+		return false;
+	}
+	e->accept();
+	_rightClickQuickAction.cancel();
+	if (controller()->showFrozenError()) {
+		return true;
+	}
+	const auto id = item->fullId();
+	auto toggle = Fn<void()>();
+	if (_selectEnabled && !_chooseForReportReason && !hasSelectRestriction()) {
+		toggle = [=] {
+			const auto current = session().data().message(id);
+			if (!current || !viewForItem(current) || !_selectEnabled
+				|| _chooseForReportReason || hasSelectRestriction()) {
+				return;
+			}
+			clearTextSelection();
+			changeSelection(_selected, current, SelectAction::Invert);
+			_accessibilitySelectionAnchor = nullptr;
+			pushSelectedItems();
+			update();
+		};
+	}
+	_whoReactedMenuLifetime.destroy();
+	_menu = base::make_unique_q<Ui::PopupMenu>(this, MessageContextMenuStyle());
+	AddArchivedMessageActions(
+		_menu.get(), controller(), item, !hasCopyRestriction(item),
+		_selected.contains(id), std::move(toggle));
+	_menu->popup(e->globalPos());
+	return true;
+}
+
 void ListWidget::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
+	if (showArchivedMessageMenu(e)) {
+		return;
+	}
 	if (!controllerOrNull()) {
 		// Every entry of this menu needs a window, like in the chat preview.
 		return;
@@ -4652,6 +4705,11 @@ void ListWidget::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 		}
 	}
 
+	const auto overItem = _overItemExact
+		? _overItemExact
+		: _overElement
+		? _overElement->data().get()
+		: nullptr;
 	const auto link = ClickHandler::getActive();
 	if (controller()->showFrozenError()) {
 		return;
@@ -4665,11 +4723,6 @@ void ListWidget::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 			session().data().reactions().favoriteId())) {
 		return;
 	}
-	const auto overItem = _overItemExact
-		? _overItemExact
-		: _overElement
-		? _overElement->data().get()
-		: nullptr;
 	if (link
 		&& link->property(kFastShareProperty).value<bool>()
 		&& overItem) {

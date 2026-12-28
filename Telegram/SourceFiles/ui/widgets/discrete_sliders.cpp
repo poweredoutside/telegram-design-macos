@@ -438,6 +438,15 @@ void SettingsSlider::paintEvent(QPaintEvent *e) {
 
 	const auto clip = e->rect();
 	const auto range = DiscreteSlider::getCurrentActiveRange();
+	if (_pillSelection) {
+		const auto inset = style::ConvertScale(11);
+		const auto area = myrtlrect(range.left - inset, 2,
+			range.width + 2 * inset, height() - 4);
+		p.setRenderHint(QPainter::Antialiasing);
+		p.setPen(Qt::NoPen);
+		p.setBrush(style::MaterialTone(st::windowBg->c, st::windowActiveTextFg->c, .13));
+		p.drawRoundedRect(area, area.height() / 2., area.height() / 2.);
+	}
 
 	const auto drawRect = [&](QRect rect, bool active = false) {
 		const auto &bar = active ? _barActive : _bar;
@@ -508,7 +517,8 @@ void SettingsSlider::paintEvent(QPaintEvent *e) {
 			section.contentWidth,
 			_st.labelStyle.font->height);
 		if (rect.intersects(clip)) {
-			p.setPen(anim::pen(_st.labelFg, _st.labelFgActive, active));
+			p.setPen(anim::pen(_st.labelFg,
+				_pillSelection ? st::windowFg : _st.labelFgActive, active));
 			section.label.draw(p, {
 				.position = QPoint(labelLeft, _st.labelTop),
 				.outerWidth = width(),
@@ -518,7 +528,7 @@ void SettingsSlider::paintEvent(QPaintEvent *e) {
 		}
 		return true;
 	});
-	if (_st.barSnapToLabel) {
+	if (_st.barSnapToLabel && !_pillSelection) {
 		const auto add = _st.barStroke / 2;
 		const auto from = std::max(range.left - add, 0);
 		const auto till = std::min(range.left + range.width + add, width());

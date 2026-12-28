@@ -15,10 +15,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_channel.h"
 #include "data/data_chat.h"
 #include "data/data_histories.h"
+#include "data/data_message_archive.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
 #include "history/history.h"
 #include "history/history_item.h"
+#include "lang/lang_instance.h"
 #include "lang/lang_keys.h"
 #include "main/main_app_config.h"
 #include "main/main_session.h"
@@ -116,7 +118,8 @@ crl::time DeleteMessagesBox::layerAnimationDuration() const {
 
 void DeleteMessagesBox::prepare() {
 	const auto unigram = Core::Telega::UseWindows11Style() && !_wipeHistoryPeer;
-	const auto boxWidth = unigram
+	const auto material = Core::Telega::UseMaterial3Style() && !_wipeHistoryPeer;
+	const auto boxWidth = (unigram || material)
 		? style::ConvertScale(kUnigramDeleteWidth)
 		: st::boxWidth;
 	const auto check = unigram
@@ -218,12 +221,19 @@ void DeleteMessagesBox::prepare() {
 			});
 		}
 	} else {
-		details.text = hasSavedMusicMessages()
+		const auto archivedOnly = !_ids.empty() && ranges::all_of(_ids, [&](FullMsgId id) {
+			return _session->data().messageArchive().isDeleted(id);
+		});
+		const auto russian = Lang::GetInstance().id().startsWith(u"ru"_q);
+		details.text = archivedOnly
+			? (russian ? u"Удалить выбранные копии из архива?"_q
+				: u"Delete the selected copies from the archive?"_q)
+			: hasSavedMusicMessages()
 			? tr::lng_selected_remove_saved_music(tr::now)
 			: (_ids.size() == 1)
 			? tr::lng_selected_delete_sure_this(tr::now)
 			: tr::lng_selected_delete_sure(tr::now, lt_count, _ids.size());
-		if (const auto peer = checkFromSinglePeer()) {
+		if (const auto peer = archivedOnly ? nullptr : checkFromSinglePeer()) {
 			auto count = int(_ids.size());
 			if (hasScheduledMessages()
 				|| hasWelcomeTemplateMessages()
@@ -281,6 +291,22 @@ void DeleteMessagesBox::prepare() {
 					tr::lng_delete_for_me_hint(tr::now, lt_count, count)
 				});
 			}
+		}
+	}
+	if (material && !_ids.empty()) {
+		auto &data = _session->data();
+		const auto eligible = ranges::all_of(_ids, [&](FullMsgId id) {
+			const auto item = data.message(id);
+			return item && data.messageArchive().canKeepDeleted(item);
+		});
+		if (eligible) {
+			const auto title = Lang::GetInstance().id().startsWith(u"ru"_q)
+				? u"Оставить у себя"_q
+				: u"Keep for myself"_q;
+			_keep.create(this, title,
+				data.messageArchive().enabled(Data::ArchiveOption::Deleted),
+				st::defaultBoxCheckbox);
+			_keep->show();
 		}
 	}
 	_text.create(this, rpl::single(std::move(details)), st::boxLabel);
@@ -355,6 +381,9 @@ void DeleteMessagesBox::prepare() {
 			+ st::boxPadding.bottom();
 		if (_revoke) {
 			fullHeight += st::boxMediumSkip + _revoke->heightNoMargins();
+		}
+		if (_keep) {
+			fullHeight += st::boxMediumSkip + _keep->heightNoMargins();
 		}
 		if (_autoDeleteSettings) {
 			fullHeight += st::boxMediumSkip
@@ -546,6 +575,10 @@ void DeleteMessagesBox::resizeEvent(QResizeEvent *e) {
 			top += _revokeRemember->heightNoMargins();
 		}
 	}
+	if (_keep) {
+		_keep->resizeToNaturalWidth(width() - 2 * padding.left());
+		_keep->moveToLeft(padding.left(), top);
+	}
 	if (_autoDeleteSettings) {
 		top += st::boxMediumSkip - st::boxLittleSkip;
 		_autoDeleteSettings->moveToLeft(padding.left(), top);
@@ -683,7 +716,10 @@ void DeleteMessagesBox::deleteAndClear() {
 		return;
 	}
 	const auto ids = _ids;
+	const auto keep = _keep
+		? std::optional<bool>(_keep->checked())
+		: std::nullopt;
 	invokeCallbackAndClose();
-	session->data().histories().deleteMessages(ids, revoke);
+	session->data().histories().deleteMessages(ids, revoke, keep);
 	session->data().sendHistoryChangeNotifications();
 }

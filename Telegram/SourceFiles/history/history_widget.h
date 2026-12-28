@@ -850,6 +850,7 @@ private:
 
 	object_ptr<Ui::IconButton> _fieldBarCancel;
 
+	std::unique_ptr<Ui::RpWidget> _emptyChat;
 	std::unique_ptr<Ui::RpWidget> _topBars;
 
 	std::unique_ptr<HistoryView::TranslateBar> _translateBar;

@@ -247,7 +247,7 @@ void PaintMaterialSurface(
 	p.save();
 	{
 		auto hq = PainterHighQualityEnabler(p);
-		p.setPen(Qt::NoPen);
+		p.setPen(QPen(style::MaterialTone(bg->c, st::windowFg->c, .20)));
 		p.setBrush(style::MaterialTone(bg->c, st::windowActiveTextFg->c, tone));
 		p.drawRoundedRect(area, radius, radius);
 	}
@@ -315,7 +315,7 @@ void PaintMaterialComposeField(
 		}
 	}
 	const auto radius = std::min(style::ConvertScale(28), area.height() / 2);
-	PaintMaterialSurface(p, area, bg, radius, .14);
+	PaintMaterialSurface(p, area, bg, radius, .08);
 }
 
 } // namespace Controls
@@ -3258,6 +3258,9 @@ void ComposeControls::init() {
 void ComposeControls::orderControls() {
 	_voiceRecordBar->raise();
 	_send->raise();
+	if (_charsLimitation) {
+		_charsLimitation->raise();
+	}
 }
 
 bool ComposeControls::showRecordButton() const {
@@ -7139,11 +7142,23 @@ void ComposeControls::checkCharsLimitation() {
 	if (remove > 0 || (showCount && count > 0)) {
 		if (!_charsLimitation) {
 			using namespace Controls;
+			const auto material = Core::Telega::UseMaterial3Style();
 			_charsLimitation = base::make_unique_q<CharactersLimitLabel>(
-				_wrap.get(),
+				material ? _parent.get() : _wrap.get(),
 				_send.get(),
 				style::al_bottom);
-			_charsLimitation->show();
+			if (material) {
+				_wrap->positionValue(
+				) | rpl::on_next([=] {
+					_charsLimitation->updatePosition();
+				}, _charsLimitation->lifetime());
+				_wrap->shownValue(
+				) | rpl::on_next([=](bool shown) {
+					_charsLimitation->setVisible(shown);
+				}, _charsLimitation->lifetime());
+			} else {
+				_charsLimitation->show();
+			}
 		}
 		_charsLimitation->setLeft(remove > 0 ? remove : -count);
 	} else {

@@ -98,6 +98,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/toast/toast.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/menu/menu_add_action_callback_factory.h"
+#include "ui/boxes/confirm_box.h"
 #include "ui/telega_badge.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/glare_tooltip.h"
@@ -134,12 +135,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 namespace Info::Profile {
 namespace {
 
-bool IsTelegramSelfProfile(
+bool HasSelfProfileActions(
 		TopBar::Source source,
 		not_null<PeerData*> peer) {
 	return source == TopBar::Source::Stories
 		&& peer->isSelf()
-		&& Core::Telega::UseTelegramStyle();
+		&& (Core::Telega::UseTelegramStyle()
+			|| Core::Telega::UseMaterial3Style());
 }
 
 QString BadgeText(const QString &russian, const QString &english) {
@@ -696,7 +698,11 @@ TopBar::TopBar(
 				button->setCursor(style::cur_pointer);
 				button->paintRequest() | rpl::on_next([=, type = badge->type] {
 					auto p = QPainter(button);
-					Ui::PaintTelegaBadge(p, button->rect(), type, st::windowActiveTextFg->c);
+					Ui::PaintTelegaBadge(
+						p,
+						button->rect(),
+						type,
+						_titleColorOverride.value_or(_title->st().textFg->c));
 				}, button->lifetime());
 				button->setClickedCallback([=, badge = *badge] {
 					ShowTelegaBadgeDetails(controller, peerToUser(_peer->id),
@@ -708,6 +714,41 @@ TopBar::TopBar(
 		}, lifetime());
 	}
 
+	if (!_savedMessages) {
+		const auto updateVerification = [=] {
+			const auto verified = Api::TelegaBadges::IsVerified(_peer);
+			if (verified == bool(_telegaVerification)) {
+				return;
+			}
+			if (verified) {
+				_telegaVerification.create(this);
+				const auto button = _telegaVerification.data();
+				const auto size = style::ConvertScale(20);
+				button->resize(size, size);
+				button->setAccessibleName(Ui::TelegaVerificationTitle());
+				button->setToolTip(Ui::TelegaVerificationTitle());
+				button->setCursor(style::cur_pointer);
+				button->paintRequest() | rpl::on_next([=] {
+					auto p = QPainter(button);
+					Ui::PaintTelegaVerification(p, button->rect());
+				}, button->lifetime());
+				button->setClickedCallback([=] {
+					controller->show(Ui::MakeInformBox({
+						.text = _peer->name() + u"\n\n"_q
+							+ Ui::TelegaVerificationDescription(),
+						.title = Ui::TelegaVerificationTitle(),
+					}));
+				});
+				button->show();
+			} else {
+				_telegaVerification.destroy();
+			}
+			updateLabelsPosition();
+		};
+		Api::TelegaBadges::Changes() | rpl::on_next(updateVerification, lifetime());
+		updateVerification();
+	}
+
 	_boostsApi = lifetime().make_state<Api::Boosts>(_peer);
 	setupUniqueBadgeTooltip();
 	setupButtons(controller, descriptor.source);
@@ -717,7 +758,7 @@ TopBar::TopBar(
 		setupMyProfileActions(
 			controller,
 			std::move(chooseProfilePhoto));
-	} else if (_hasActions && !IsTelegramSelfProfile(_source, _peer)) {
+	} else if (_hasActions && !HasSelfProfileActions(_source, _peer)) {
 		rpl::merge(
 			_peer->session().changes().peerFlagsValue(
 				_peer,
@@ -843,11 +884,15 @@ void TopBar::adjustColors(const std::optional<QColor> &edgeColor) {
 	const auto shouldOverrideTitle = shouldOverride(_title->st().textFg);
 	const auto shouldOverrideStatus = shouldOverrideTitle
 		|| shouldOverride(_status->st().textFg);
-	_title->setTextColorOverride(collectible
+	_titleColorOverride = collectible
 		? collectible->textColor
 		: shouldOverrideTitle
 		? std::optional<QColor>(st::groupCallMembersFg->c)
-		: std::nullopt);
+		: std::nullopt;
+	_title->setTextColorOverride(_titleColorOverride);
+	if (_telegaBadge) {
+		_telegaBadge->update();
+	}
 	_tabSubtitleOverride = collectible
 		? collectible->textColor
 		: shouldOverrideStatus
@@ -1286,7 +1331,7 @@ void TopBar::setupActions(not_null<Window::SessionController*> controller) {
 	};
 	const auto addMore = [&] {
 		if ([&]() -> bool {
-			if (isSide) {
+			if (isSide && !Core::Telega::UseMaterial3Style()) {
 				return false;
 			}
 			const auto guard = gsl::finally([&] { _peerMenu = nullptr; });
@@ -1879,7 +1924,7 @@ Fn<void()> TopBar::setupUserpicButton(
 			}));
 	};
 
-	if (_hasActions && IsTelegramSelfProfile(_source, _peer)) {
+	if (_hasActions && HasSelfProfileActions(_source, _peer)) {
 		_actions = base::make_unique_q<Ui::HorizontalFitContainer>(
 			this,
 			st::infoProfileTopBarActionButtonsSpace);
@@ -2421,19 +2466,18 @@ void TopBar::updateTitlePosition(float64 progressCurrent) {
 	const auto botVerifyWidget = _botVerify ? _botVerify->widget() : nullptr;
 	const auto badgeGap = st::infoVerifiedCheckPosition.x();
 	const auto telegaWidth = _telegaBadge ? (_telegaBadge->width() + badgeGap) : 0;
-	auto badgesWidth = telegaWidth;
-	if (verifiedWidget) {
-		badgesWidth += verifiedWidget->width();
-	}
-	if (badgeWidget) {
-		badgesWidth += badgeWidget->width();
-	}
-	if (botVerifyWidget) {
-		badgesWidth += botVerifyWidget->width();
-	}
-	if (verifiedWidget || badgeWidget) {
-		badgesWidth += st::infoVerifiedCheckPosition.x();
-	}
+	const auto telegaVerificationWidth = _telegaVerification
+		? (_telegaVerification->width() + badgeGap)
+		: 0;
+	const auto botVerifySkip = botVerifyWidget
+		? botVerifyWidget->width() + badgeGap
+		: 0;
+	const auto badgesWidth = telegaWidth
+		+ telegaVerificationWidth
+		+ botVerifySkip
+		+ (verifiedWidget ? verifiedWidget->width() : 0)
+		+ (badgeWidget ? badgeWidget->width() : 0)
+		+ ((verifiedWidget || badgeWidget) ? badgeGap : 0);
 	const auto titleWidth = _unigram
 		? width() - 2 * std::max(interpolatedPadding, reservedRight) - badgesWidth
 		: width()
@@ -2441,9 +2485,7 @@ void TopBar::updateTitlePosition(float64 progressCurrent) {
 		- reservedRight
 		- badgesWidth;
 
-	if (titleWidth > 0) {
-		_title->resizeToNaturalWidth(titleWidth);
-	}
+	_title->resizeToNaturalWidth(std::max(1, titleWidth));
 
 	const auto titleTop = anim::interpolate(
 		_st.titleWithSubtitlePosition.y() - (_unigram ? style::ConvertScale(4) : 0),
@@ -2454,21 +2496,7 @@ void TopBar::updateTitlePosition(float64 progressCurrent) {
 	const auto badgeBottom = titleTop + _title->height();
 	const auto margins = LargeCustomEmojiMargins();
 
-	auto totalElementsWidth = _title->width() + telegaWidth;
-	const auto botVerifySkip = botVerifyWidget
-		? botVerifyWidget->width() + st::infoVerifiedCheckPosition.x()
-		: 0;
-	if (verifiedWidget) {
-		totalElementsWidth += verifiedWidget->width();
-	}
-	if (badgeWidget) {
-		totalElementsWidth += badgeWidget->width();
-	}
-	if (verifiedWidget || badgeWidget) {
-		totalElementsWidth += st::infoVerifiedCheckPosition.x();
-	}
-	totalElementsWidth += botVerifySkip;
-
+	const auto totalElementsWidth = _title->width() + badgesWidth;
 	auto titleLeft = anim::interpolate(
 		titleMostLeft,
 		(width() - totalElementsWidth) / 2,
@@ -2486,6 +2514,11 @@ void TopBar::updateTitlePosition(float64 progressCurrent) {
 		const auto top = (badgeTop + badgeBottom - _telegaBadge->height()) / 2;
 		_telegaBadge->moveToLeft(titleLeft, top);
 		titleLeft += telegaWidth;
+	}
+	if (_telegaVerification) {
+		const auto top = (badgeTop + badgeBottom - _telegaVerification->height()) / 2;
+		_telegaVerification->moveToLeft(titleLeft, top);
+		titleLeft += telegaVerificationWidth;
 	}
 	_title->moveToLeft(titleLeft, titleTop);
 	const auto badgeLeft = titleLeft + _title->width();
@@ -3503,7 +3536,7 @@ void TopBar::setupButtons(
 
 		if (_unigram && wrap != Wrap::Side) {
 			if (source == Source::Stories
-				&& !(_hasActions && IsTelegramSelfProfile(source, _peer))) {
+				&& !(_hasActions && HasSelfProfileActions(source, _peer))) {
 				addTopBarEditButton(controller, wrap);
 			}
 		} else {
@@ -4441,6 +4474,20 @@ rpl::producer<QString> TopBar::nameValue() const {
 
 TopBarActionButtonStyle TopBar::mapActionStyle(
 		std::optional<QColor> c) const {
+	if (Core::Telega::UseMaterial3Style()) {
+		const auto background = c.value_or(st::boxBg->c);
+		const auto foreground = c ? ContentColorOverBackground(*c) : st::windowFg->c;
+		const auto ownProfile = HasSelfProfileActions(_source, _peer);
+		const auto tint = c || Window::Theme::IsNightMode()
+			? QColor(Qt::black)
+			: foreground;
+		return {
+			.bgColor = Ui::BlendColors(background, tint, ownProfile ? .18 : .24),
+			.fgColor = foreground,
+			.shadowColor = std::nullopt,
+			.radius = style::ConvertScale(ownProfile ? 12 : 15),
+		};
+	}
 	if (_unigram) {
 		const auto foreground = c ? ContentColorOverBackground(*c) : st::windowFg->c;
 		return TopBarActionButtonStyle{

@@ -42,6 +42,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "boxes/premium_limits_box.h"
 #include "boxes/premium_preview_box.h"
 #include "boxes/report_messages_box.h"
+#include "settings/sections/settings_telega.h"
 #include "boxes/select_future_owner_box.h"
 #include "boxes/share_box.h"
 #include "boxes/star_gift_box.h"
@@ -345,6 +346,7 @@ private:
 	void addToggleTopicClosed();
 	void addExportChat();
 	void addTranslate();
+	void addTelegaComplaint();
 	void addReport();
 	void addNewContact();
 	void addShareContact();
@@ -1159,6 +1161,17 @@ void Filler::addTranslate() {
 	_addAction(tr::lng_context_translate(tr::now), [=] {
 		history->peer->saveTranslationDisabled(false);
 	}, &st::menuIconTranslate);
+}
+
+void Filler::addTelegaComplaint() {
+	if (!Settings::CanFileTelegaComplaint(_peer)) {
+		return;
+	}
+	const auto peer = _peer;
+	const auto controller = _controller;
+	_addAction(Settings::TelegaComplaintLabel(), [=] {
+		Settings::ShowTelegaComplaint(controller, peer);
+	}, &st::menuIconReport);
 }
 
 void Filler::addReport() {
@@ -2013,6 +2026,7 @@ void Filler::fillSearchResultMenuActions() {
 }
 
 void Filler::fillHistoryActions() {
+	addTelegaComplaint();
 	addToggleMuteSubmenu(true);
 	addMessageSendAs();
 	addCreateTopic();
@@ -2064,6 +2078,7 @@ void Filler::fillProfileActions() {
 	addToggleFolder();
 	addBlockUser();
 	addBanFromChannel();
+	addTelegaComplaint();
 	addReport();
 	addLeaveChat();
 	addDeleteContact();

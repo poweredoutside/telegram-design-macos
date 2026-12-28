@@ -3136,6 +3136,48 @@ void AddTelegaMessageActions(
 	}, &st::menuIconInfo);
 }
 
+void AddArchivedMessageActions(
+		not_null<Ui::PopupMenu*> menu,
+		not_null<Window::SessionController*> controller,
+		not_null<HistoryItem*> item,
+		bool allowCopy,
+		bool selected,
+		Fn<void()> toggleSelection) {
+	const auto id = item->fullId();
+	const auto owner = &item->history()->owner();
+	if (allowCopy && !item->forbidsSaving() && !item->originalText().empty()) {
+		menu->addAction(tr::lng_context_copy_text(tr::now), [=] {
+			const auto current = owner->message(id);
+			if (current && !current->forbidsSaving()
+				&& current->history()->peer->allowsForwarding()) {
+				TextUtilities::SetClipboardText(HistoryItemText(current));
+			}
+		}, &st::menuIconCopy);
+	}
+	AddMessageEditHistoryAction(menu, controller, item);
+	const auto russian = Lang::GetInstance().id().startsWith(u"ru"_q);
+	menu->addAction(russian ? u"Удалить из архива"_q : u"Delete from archive"_q, [=] {
+		controller->show(Ui::MakeConfirmBox({
+			.text = rpl::single(russian
+				? u"Удалить сохранённую копию сообщения?"_q
+				: u"Delete the saved copy of this message?"_q),
+			.confirmed = [=] { owner->messageArchive().deleteArchived({ id }); },
+			.confirmText = tr::lng_box_delete(),
+			.confirmStyle = &st::attentionBoxButton,
+		}));
+	}, &st::menuIconDelete);
+	if (toggleSelection) {
+		menu->addAction(
+			selected ? tr::lng_context_deselect_msg(tr::now)
+				: tr::lng_context_select_msg(tr::now),
+			std::move(toggleSelection),
+			&st::menuIconSelect);
+	}
+	if (menu->empty()) {
+		menu->addAction(tr::lng_close(tr::now), [=] { menu->hideMenu(); });
+	}
+}
+
 void AddMessageEditHistoryAction(
 		not_null<Ui::PopupMenu*> menu,
 		not_null<Window::SessionController*> controller,

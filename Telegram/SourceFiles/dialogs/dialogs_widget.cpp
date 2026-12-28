@@ -3625,7 +3625,9 @@ void Widget::searchRequested(SearchRequestDelay delay) {
 
 bool Widget::showMacSettings() {
 	const auto fluent = Core::Telega::UseWindows11Style();
-	if (_layout != Layout::Main || (!_navigation && !fluent)) {
+	if (Core::Telega::UseMaterial3Style()
+		|| _layout != Layout::Main
+		|| (!_navigation && !fluent)) {
 		return false;
 	}
 	const auto sessionController = controller();
@@ -5058,8 +5060,8 @@ void Widget::updateControlsGeometry() {
 		&& !_subsectionTopBar;
 	if (macHeader) {
 		filterLeft = st::dialogsMacSearchInset;
-	} else if ((fluentHeader || Core::Telega::UseMaterial3Style())
-		&& controller()->filtersWidth()) {
+	} else if (Core::Telega::UseMaterial3Style()
+		|| (fluentHeader && controller()->filtersWidth())) {
 		filterLeft = style::ConvertScale(12);
 	}
 	const auto filterRight = macHeader

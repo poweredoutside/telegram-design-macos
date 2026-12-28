@@ -23,6 +23,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/history_drag_area.h"
 #include "core/core_screenshot_protection.h"
 #include "core/core_telega_preferences.h"
+#include "core/core_telega_material.h"
 #include "platform/platform_specific.h"
 #include "inline_bots/bot_attach_web_view.h" // AttachWebView::cancel.
 #include "intro/intro_widget.h"
@@ -37,6 +38,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/storage_account.h"
 #include "ui/boxes/confirm_box.h"
 #include "ui/effects/layer_backdrop.h"
+#include "ui/effects/snowflakes.h"
+#include "ui/style/style_material.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/popup_menu.h"
 #include "ui/widgets/shadow.h"
@@ -170,6 +173,7 @@ void MainWindow::finishFirstShow() {
 }
 
 void MainWindow::clearWidgetsHook() {
+	_materialSnow.destroy();
 	_mediaPreview.destroy();
 	_main.destroy();
 	_intro.destroy();
@@ -402,6 +406,9 @@ void MainWindow::showSpecialLayer(
 	if (layer) {
 		ensureLayerCreated();
 		_layer->showSpecialLayer(std::move(layer), animated);
+		if (_materialSnow) {
+			fixOrder();
+		}
 	} else if (_layer) {
 		_layer->hideSpecialLayer(animated);
 	}
@@ -751,9 +758,43 @@ bool MainWindow::takeThirdSectionFromLayer() {
 }
 
 void MainWindow::fixOrder() {
+	if (!_materialSnow && _main && Core::Telega::UseMaterial3Style()) {
+		const auto body = bodyWidget();
+		_materialSnow.create(body);
+		const auto overlay = _materialSnow.data();
+		overlay->setAttribute(Qt::WA_TransparentForMouseEvents);
+		overlay->setFocusPolicy(Qt::NoFocus);
+		const auto snow = overlay->lifetime().make_state<Ui::Snowflakes>(
+			[=](const QRect &area) { overlay->update(area); });
+		snow->setBrush(QColor(220, 229, 243, 145));
+		body->sizeValue() | rpl::on_next([=](QSize size) {
+			overlay->setGeometry(QRect(QPoint(), size));
+		}, overlay->lifetime());
+		overlay->paintRequest() | rpl::on_next([=] {
+			auto p = QPainter(overlay);
+			snow->paint(p, overlay->rect());
+		}, overlay->lifetime());
+		const auto refresh = [=] {
+			const auto settings = Core::Telega::ReadEffectSettings();
+			const auto visible = settings.effect != Core::Telega::FallingEffect::None
+				&& settings.opacity > 0;
+			snow->setEffect(settings);
+			overlay->setVisible(visible);
+			snow->setPaused(!visible || qApp->applicationState() != Qt::ApplicationActive);
+			overlay->update();
+		};
+		Core::Telega::EffectSettingsValue() | rpl::on_next([=](auto) {
+			refresh();
+		}, overlay->lifetime());
+		QObject::connect(qApp, &QGuiApplication::applicationStateChanged,
+			overlay, refresh);
+	}
 	if (_setupEmailLock) _setupEmailLock->raise();
 	if (_passcodeLock) _passcodeLock->raise();
 	if (_layer) _layer->raise();
+	if (_materialSnow && !_passcodeLock && !_setupEmailLock) {
+		_materialSnow->raise();
+	}
 	raiseMediaPreview();
 }
 

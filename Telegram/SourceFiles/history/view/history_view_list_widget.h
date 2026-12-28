@@ -804,6 +804,7 @@ private:
 	void itemRemoved(not_null<const HistoryItem*> item);
 	QPoint mapPointToItem(QPoint point, const Element *view) const;
 
+	bool showArchivedMessageMenu(QContextMenuEvent *e);
 	void showContextMenu(QContextMenuEvent *e, bool showFromTouch = false);
 	bool activateMessageQuickAction(
 		not_null<Element*> view,

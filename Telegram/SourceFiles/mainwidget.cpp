@@ -2186,7 +2186,9 @@ void MainWidget::showNewSection(
 		mainSectionTop,
 		_history->width(),
 		height() - mainSectionTop);
-	const auto third = isThreeColumn() && params.thirdColumn;
+	const auto info = dynamic_cast<Info::Memento*>(memento.get());
+	const auto settingsLayer = info && info->requiresSettingsLayer();
+	const auto third = !settingsLayer && isThreeColumn() && params.thirdColumn;
 	const auto layerRect = parentWidget()->rect();
 	if (Info::Profile::ShowBotWidgetPageWhenReady(
 			_controller,
@@ -2208,7 +2210,7 @@ void MainWidget::showNewSection(
 		: nullptr;
 	if (newThirdSection) {
 		saveInStack = false;
-	} else if (!params.forbidLayer) {
+	} else if (!params.forbidLayer || settingsLayer) {
 		if (auto layer = memento->createLayer(_controller, layerRect)) {
 			if (params.activation != anim::activation::background) {
 				_controller->hideLayer(anim::type::instant);

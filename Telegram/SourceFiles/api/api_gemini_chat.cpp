@@ -3,15 +3,21 @@
 #include "base/unixtime.h"
 #include "core/application.h"
 #include "core/core_settings.h"
+#include "core/core_telega_preferences.h"
+#include "lang/lang_instance.h"
 #include "settings.h"
 
+#include <QtCore/QCryptographicHash>
 #include <QtCore/QFile>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QSaveFile>
+#include <QtCore/QUuid>
+#include <QtNetwork/QHostAddress>
 #include <QtNetwork/QNetworkAccessManager>
+#include <QtNetwork/QNetworkProxyFactory>
 #include <QtNetwork/QNetworkReply>
 #include <QtNetwork/QNetworkRequest>
 #include <QtCore/QElapsedTimer>
@@ -26,15 +32,46 @@ constexpr auto kModels = std::array{
 };
 constexpr auto kModelPref = "telega.gemini.model-name";
 constexpr auto kProviderPref = "telega.ai.provider";
+constexpr auto kEndpointPref = "telega.ai.custom-endpoint";
 constexpr auto kProviderSlugs = std::array{
-	"gemini", "openai", "claude", "perplexity",
+	"gemini", "openai", "claude", "perplexity", "openrouter", "groq",
+	"deepseek", "ollama", "lm-studio", "custom", "google",
 };
 constexpr auto kProviderNames = std::array{
-	"Google Gemini", "OpenAI", "Claude", "Perplexity",
+	"Google Gemini", "OpenAI", "Claude", "Perplexity", "OpenRouter", "Groq",
+	"DeepSeek", "Ollama", "LM Studio", "Custom", "Gemini (Google)",
 };
 constexpr auto kDefaultModels = std::array{
-	"", "gpt-5.4-mini", "claude-sonnet-4-6", "auto",
+	"", "gpt-5.4-mini", "claude-sonnet-4-6", "auto", "openrouter/auto",
+	"llama-3.3-70b-versatile", "deepseek-flash", "", "", "", "gemini-flash-latest",
 };
+
+[[nodiscard]] bool ChatCompletions(Provider provider) {
+	return provider >= Provider::OpenRouter && provider <= Provider::Custom;
+}
+
+[[nodiscard]] QString ChatApiBase(Provider provider) {
+	switch (provider) {
+	case Provider::OpenRouter: return u"https://openrouter.ai/api/v1"_q;
+	case Provider::Groq: return u"https://api.groq.com/openai/v1"_q;
+	case Provider::DeepSeek: return u"https://api.deepseek.com"_q;
+	case Provider::Ollama: return u"http://127.0.0.1:11434/v1"_q;
+	case Provider::LMStudio: return u"http://127.0.0.1:1234/v1"_q;
+	case Provider::Custom: return CustomEndpoint();
+	default: return {};
+	}
+}
+
+[[nodiscard]] QByteArray CustomEndpointId() {
+	return QCryptographicHash::hash(
+		CustomEndpoint().toUtf8(), QCryptographicHash::Sha256).toHex();
+}
+
+[[nodiscard]] bool IsLoopback(const QUrl &url) {
+	const auto host = url.host();
+	return host.compare(u"localhost"_q, Qt::CaseInsensitive) == 0
+		|| QHostAddress(host).isLoopback();
+}
 
 bool ValidModelName(const QString &name) {
 	static const auto pattern = QRegularExpression(u"\\Agemini-[A-Za-z0-9._-]{1,80}\\z"_q);
@@ -70,6 +107,10 @@ struct State {
 	QByteArray key;
 	bool waiting = false;
 	bool loaded = false;
+	bool topicsLoaded = false;
+	AiChatTopic general;
+	std::vector<AiChatTopic> topics;
+	QString activeTopic;
 };
 
 State &Chat(Provider provider = Provider::Gemini) {
@@ -94,7 +135,8 @@ State &Chat(Provider provider = Provider::Gemini) {
 }
 
 [[nodiscard]] int HistoryLimit() {
-	switch (Preference("context", 1)) {
+	switch (ChatContextPreference()) {
+	case 4: return 100;
 	case 0: return 1;
 	case 1: return 10;
 	case 2: return 30;
@@ -102,14 +144,98 @@ State &Chat(Provider provider = Provider::Gemini) {
 	return 60;
 }
 
-[[nodiscard]] QNetworkAccessManager *Network() {
-	static const auto manager = new QNetworkAccessManager(qApp);
-	return manager;
+[[nodiscard]] QString NormalizeCustomEndpoint(const QString &address) {
+	const auto url = QUrl(address.trimmed(), QUrl::StrictMode);
+	if (!url.isValid() || url.host().isEmpty() || !url.userInfo().isEmpty()
+		|| url.hasQuery() || url.hasFragment()
+		|| (url.scheme() != u"https"_q
+			&& (url.scheme() != u"http"_q || !IsLoopback(url)))) {
+		return {};
+	}
+	return url.adjusted(QUrl::NormalizePathSegments | QUrl::StripTrailingSlash)
+		.toString(QUrl::FullyEncoded);
+}
+
+class SystemProxyFactory final : public QNetworkProxyFactory {
+public:
+	QList<QNetworkProxy> queryProxy(const QNetworkProxyQuery &query) override {
+		return QNetworkProxyFactory::systemProxyForQuery(query);
+	}
+
+};
+
+[[nodiscard]] QNetworkAccessManager *Network(
+		bool chat = true,
+		bool loopback = false) {
+	static const auto telegram = new QNetworkAccessManager(qApp);
+	const auto connection = Preference("connection", 0);
+	if (!loopback && (!chat || connection == 1)) {
+		return telegram;
+	} else if (loopback || connection == 2) {
+		static const auto direct = [] {
+			const auto result = new QNetworkAccessManager(qApp);
+			result->setProxy(QNetworkProxy::NoProxy);
+			return result;
+		}();
+		return direct;
+	}
+	static const auto system = [] {
+		const auto result = new QNetworkAccessManager(qApp);
+		result->setProxyFactory(new SystemProxyFactory());
+		return result;
+	}();
+	return system;
+}
+
+[[nodiscard]] QString Localized(const QString &russian, const QString &english) {
+	return Lang::GetInstance().id().startsWith(u"ru"_q) ? russian : english;
+}
+
+[[nodiscard]] QString NetworkError(
+		Provider provider,
+		not_null<QNetworkReply*> reply) {
+	const auto status = reply->attribute(
+		QNetworkRequest::HttpStatusCodeAttribute).toInt();
+	auto detail = QString();
+	if (status >= 300) {
+		switch (status) {
+		case 400: detail = Localized(u"Проверьте модель и параметры запроса."_q, u"Check the model and request settings."_q); break;
+		case 401: detail = Localized(u"Проверьте API-ключ."_q, u"Check your API key."_q); break;
+		case 403: detail = Localized(u"Доступ запрещён. Проверьте ключ, разрешения и регион сервиса."_q, u"Access denied. Check the key, permissions and service region."_q); break;
+		case 404: detail = Localized(u"Модель или адрес сервиса недоступны."_q, u"Model or service endpoint unavailable."_q); break;
+		case 429: detail = Localized(u"Превышен лимит запросов или квота."_q, u"Request limit or quota exceeded."_q); break;
+		default: detail = Localized(u"Сервис временно недоступен. Повторите запрос."_q, u"Service unavailable. Try again."_q); break;
+		}
+		return u"%1 · HTTP %2\n%3"_q.arg(ProviderName(provider)).arg(status).arg(detail);
+	}
+	switch (reply->error()) {
+	case QNetworkReply::HostNotFoundError:
+		detail = Localized(u"Не удалось найти сервер."_q, u"Could not resolve the server."_q);
+		break;
+	case QNetworkReply::TimeoutError:
+	case QNetworkReply::ProxyTimeoutError:
+		detail = Localized(u"Время ожидания соединения истекло."_q, u"Connection timed out."_q);
+		break;
+	case QNetworkReply::SslHandshakeFailedError:
+		detail = Localized(u"Ошибка защищённого соединения TLS."_q, u"TLS connection failed."_q);
+		break;
+	case QNetworkReply::ProxyAuthenticationRequiredError:
+		detail = Localized(u"Прокси требует авторизации."_q, u"Proxy authentication is required."_q);
+		break;
+	default:
+		detail = Localized(u"Не удалось подключиться к сервису."_q, u"Could not connect to the service."_q);
+		break;
+	}
+	return ProviderName(provider) + u": "_q + detail
+		+ u"\n"_q + Localized(
+			u"Проверьте подключение в настройках ИИ-чата."_q,
+			u"Check the connection setting in AI chat settings."_q)
+		+ u" (%1)"_q.arg(int(reply->error()));
 }
 
 void Authorize(QNetworkRequest &request, Provider provider) {
 	const auto &key = Chat(provider).key;
-	if (provider == Provider::Gemini) {
+	if (UsesGeminiApi(provider)) {
 		request.setRawHeader("x-goog-api-key", key);
 	} else if (provider == Provider::Claude) {
 		request.setRawHeader("x-api-key", key);
@@ -139,7 +265,7 @@ void Authorize(QNetworkRequest &request, Provider provider) {
 		const QJsonObject &object,
 		bool streaming) {
 	const auto type = object.value(u"type"_q).toString();
-	if (provider == Provider::Gemini) {
+	if (UsesGeminiApi(provider)) {
 		const auto candidates = object.value(u"candidates"_q).toArray();
 		return candidates.isEmpty() ? QString() : TextBlocks(
 			candidates.first().toObject().value(u"content"_q).toObject()
@@ -156,6 +282,14 @@ void Authorize(QNetworkRequest &request, Provider provider) {
 			&& delta.value(u"type"_q).toString() == u"text_delta"_q)
 			? delta.value(u"text"_q).toString()
 			: QString();
+	} else if (ChatCompletions(provider)) {
+		const auto choices = object.value(u"choices"_q).toArray();
+		if (choices.isEmpty()) {
+			return {};
+		}
+		return choices.first().toObject()
+			.value(streaming ? u"delta"_q : u"message"_q).toObject()
+			.value(u"content"_q).toString();
 	} else if (streaming) {
 		return (type == u"response.output_text.delta"_q)
 			? object.value(u"delta"_q).toString()
@@ -194,7 +328,7 @@ struct GenerationRequest {
 	auto contents = QJsonArray();
 	for (auto index = first; index < int(messages.size()); ++index) {
 		const auto message = messages[index];
-		if (provider == Provider::Gemini) {
+		if (UsesGeminiApi(provider)) {
 			contents.push_back(QJsonObject{
 				{ u"role"_q, message->user ? u"user"_q : u"model"_q },
 				{ u"parts"_q, QJsonArray{ QJsonObject{
@@ -212,6 +346,7 @@ struct GenerationRequest {
 	auto body = QJsonObject();
 	switch (provider) {
 	case Provider::Gemini:
+	case Provider::Google:
 		url = u"https://generativelanguage.googleapis.com/v1beta/models/"_q
 			+ model
 			+ (streaming
@@ -258,10 +393,30 @@ struct GenerationRequest {
 			body.insert(u"model"_q, model);
 		}
 		break;
+	case Provider::OpenRouter:
+	case Provider::Groq:
+	case Provider::DeepSeek:
+	case Provider::Ollama:
+	case Provider::LMStudio:
+	case Provider::Custom: {
+		url = ChatApiBase(provider) + u"/chat/completions"_q;
+		contents.prepend(QJsonObject{
+			{ u"role"_q, u"system"_q },
+			{ u"content"_q, RolePrompt() },
+		});
+		body = QJsonObject{
+			{ u"model"_q, model },
+			{ u"messages"_q, contents },
+			{ u"stream"_q, streaming },
+			{ u"temperature"_q, std::clamp(Preference("temperature", 10), 0, 20) / 10. },
+		};
+		break;
+	}
 	}
 	auto request = QNetworkRequest(QUrl(url));
 	request.setHeader(QNetworkRequest::ContentTypeHeader, u"application/json"_q);
-	request.setTransferTimeout(60000);
+	request.setTransferTimeout(90000);
+	request.setRawHeader("Accept", streaming ? "text/event-stream" : "application/json");
 	Authorize(request, provider);
 	return {
 		std::move(request),
@@ -270,7 +425,7 @@ struct GenerationRequest {
 }
 
 [[nodiscard]] QString ResponseError(Provider provider, const QJsonObject &object) {
-	if (provider == Provider::Gemini) {
+	if (UsesGeminiApi(provider)) {
 		return ErrorFrom(object);
 	}
 	const auto type = object.value(u"type"_q).toString();
@@ -288,7 +443,9 @@ void Request(
 		Fn<void(QString partial)> progress) {
 	const auto streaming = Preference("streaming", 1) != 0;
 	const auto generation = BuildRequest(provider, streaming);
-	const auto reply = Network()->post(generation.request, generation.body);
+	const auto reply = Network(true, IsLoopback(generation.request.url()))->post(
+		generation.request,
+		generation.body);
 	Chat(provider).reply = reply;
 	reply->setReadBufferSize(64 * 1024);
 	constexpr auto kMaxResponseBytes = 2 * 1024 * 1024;
@@ -354,15 +511,16 @@ void Request(
 		}
 		const auto status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
 		if (reply->error() != QNetworkReply::NoError || (status && status >= 300)) {
-			done(status
-				? u"%1 HTTP %2"_q.arg(ProviderName(provider)).arg(status)
-				: (ProviderName(provider) + u": network request failed."_q), false);
+			done(NetworkError(provider, reply), false);
 			return;
 		}
 		const auto object = QJsonDocument::fromJson(state->buffer).object();
 		if (streaming) {
 			state->buffer.append('\n');
 			parse();
+			if (state->text.isEmpty()) {
+				state->text = ResponseText(provider, object, false);
+			}
 		} else {
 			state->text = ResponseText(provider, object, false);
 		}
@@ -386,12 +544,116 @@ void Request(
 	return result;
 }
 
-[[nodiscard]] QString HistoryPath(Provider provider) {
+[[nodiscard]] QString HistoryBase(Provider provider) {
 	const auto base = cWorkingDir() + u"tdata/telega-ai-chat"_q;
+	if (provider == Provider::Custom) {
+		return base + u"-custom-"_q + QString::fromLatin1(CustomEndpointId());
+	}
 	return base + ((provider == Provider::Gemini)
 		? QString()
-		: (u"-"_q + QString::fromLatin1(kProviderSlugs[int(provider)])))
-		+ u".json"_q;
+		: (u"-"_q + QString::fromLatin1(kProviderSlugs[int(provider)])));
+}
+
+[[nodiscard]] QString HistoryPath(Provider provider) {
+	const auto id = Chat(provider).activeTopic;
+	const auto suffix = id.isEmpty() ? QString() : (u"-topic-"_q + id);
+	return HistoryBase(provider) + suffix + u".json"_q;
+}
+
+constexpr auto kTopicLimit = 64;
+
+[[nodiscard]] AiChatTopic *FindTopic(State &chat, const QString &id) {
+	if (id.isEmpty()) {
+		return &chat.general;
+	}
+	const auto found = ranges::find(chat.topics, id, &AiChatTopic::id);
+	return (found == chat.topics.end()) ? nullptr : &*found;
+}
+
+[[nodiscard]] AiChatTopic ReadTopic(const QJsonObject &object) {
+	return {
+		.id = object.value(u"id"_q).toString(),
+		.title = object.value(u"title"_q).toString().left(80),
+		.preview = object.value(u"preview"_q).toString().left(160),
+		.date = TimeId(object.value(u"date"_q).toInteger()),
+	};
+}
+
+[[nodiscard]] QJsonObject WriteTopic(const AiChatTopic &topic) {
+	return {
+		{ u"id"_q, topic.id },
+		{ u"title"_q, topic.title },
+		{ u"preview"_q, topic.preview },
+		{ u"date"_q, qint64(topic.date) },
+	};
+}
+
+void LoadTopics(Provider provider) {
+	auto &chat = Chat(provider);
+	if (!Core::Telega::UseMaterial3Style() || std::exchange(chat.topicsLoaded, true)) {
+		return;
+	}
+	auto file = QFile(HistoryBase(provider) + u"-topics.json"_q);
+	if (!file.open(QIODevice::ReadOnly) || file.size() > 256 * 1024) {
+		return;
+	}
+	const auto root = QJsonDocument::fromJson(file.readAll()).object();
+	chat.general = ReadTopic(root.value(u"general"_q).toObject());
+	chat.general.id.clear();
+	chat.general.title.clear();
+	const auto records = root.value(u"topics"_q).toArray();
+	for (const auto &record : records) {
+		auto topic = ReadTopic(record.toObject());
+		const auto id = QUuid::fromString(topic.id);
+		if (!id.isNull() && id.toString(QUuid::Id128) == topic.id
+			&& !FindTopic(chat, topic.id)) {
+			chat.topics.push_back(std::move(topic));
+			if (chat.topics.size() == kTopicLimit) {
+				break;
+			}
+		}
+	}
+	const auto active = root.value(u"active"_q).toString();
+	chat.activeTopic = FindTopic(chat, active) ? active : QString();
+}
+
+[[nodiscard]] bool SaveTopics(Provider provider) {
+	const auto &chat = Chat(provider);
+	auto records = QJsonArray();
+	for (const auto &topic : chat.topics) {
+		records.push_back(WriteTopic(topic));
+	}
+	const auto data = QJsonDocument(QJsonObject{
+		{ u"active"_q, chat.activeTopic },
+		{ u"general"_q, WriteTopic(chat.general) },
+		{ u"topics"_q, records },
+	}).toJson(QJsonDocument::Compact);
+	auto file = QSaveFile(HistoryBase(provider) + u"-topics.json"_q);
+	return file.open(QIODevice::WriteOnly)
+		&& file.write(data) == data.size()
+		&& file.commit();
+}
+
+void UpdateTopicPreview(Provider provider) {
+	if (!Core::Telega::UseMaterial3Style()) {
+		return;
+	}
+	auto &chat = Chat(provider);
+	const auto topic = FindTopic(chat, chat.activeTopic);
+	if (!topic) {
+		return;
+	}
+	topic->preview.clear();
+	for (auto i = chat.history.rbegin(); i != chat.history.rend(); ++i) {
+		if (!i->error) {
+			topic->preview = i->text.left(160).simplified();
+			topic->date = i->date;
+			break;
+		}
+	}
+	if (!SaveTopics(provider)) {
+		LOG(("AI chat: failed to update the topic list."));
+	}
 }
 
 void SaveHistory(Provider provider) {
@@ -409,10 +671,13 @@ void SaveHistory(Provider provider) {
 	if (!file.open(QIODevice::WriteOnly)
 		|| file.write(data) != data.size() || !file.commit()) {
 		LOG(("AI chat: failed to save local history for %1").arg(ProviderName(provider)));
+	} else {
+		UpdateTopicPreview(provider);
 	}
 }
 
 void LoadHistory(Provider provider) {
+	LoadTopics(provider);
 	auto &chat = Chat(provider);
 	if (std::exchange(chat.loaded, true)) {
 		return;
@@ -471,10 +736,14 @@ void SetPreference(std::string_view name, int value) {
 	if (voiceChanged) {
 		VoiceTranscriptionChangesStream().fire({});
 	}
+	if (name == "role") {
+		Updates().fire({});
+	}
 }
 
 void SetKey(QByteArray key, Provider provider) {
 	Chat(provider).key = key.trimmed();
+	Updates().fire({});
 }
 
 bool HasKey(Provider provider) {
@@ -496,6 +765,54 @@ void SetModelName(const QString &model) {
 		Core::App().settings().writePref<QByteArray>(kModelPref, model.toUtf8());
 		Core::App().saveSettingsDelayed();
 	}
+}
+
+bool UsesGeminiApi(Provider provider) {
+	return provider == Provider::Gemini || provider == Provider::Google;
+}
+
+int ChatContextPreference() {
+	return Preference("context", Core::Telega::UseMaterial3Style() ? 4 : 1);
+}
+
+QString ChatConnectionError(Provider provider, bool requireModel) {
+	if (provider == Provider::Custom && CustomEndpoint().isEmpty()) {
+		return Localized(u"Укажите адрес API."_q, u"Set the API address."_q);
+	}
+	const auto keyOptional = (provider == Provider::Ollama)
+		|| (provider == Provider::LMStudio)
+		|| (provider == Provider::Custom);
+	if (!keyOptional && !HasKey(provider)) {
+		return Localized(u"Введите API-ключ."_q, u"Enter the API key."_q);
+	}
+	if (requireModel && ChatModelName(provider).isEmpty()) {
+		return Localized(u"Выберите модель ИИ-чата."_q, u"Choose an AI chat model."_q);
+	}
+	return {};
+}
+
+QString CustomEndpoint() {
+	return NormalizeCustomEndpoint(QString::fromUtf8(
+		Core::App().settings().readPref<QByteArray>(kEndpointPref)));
+}
+
+bool SetCustomEndpoint(const QString &address) {
+	const auto normalized = NormalizeCustomEndpoint(address);
+	if (normalized.isEmpty()) {
+		return false;
+	}
+	if (normalized == CustomEndpoint()) {
+		return true;
+	}
+	auto &chat = Chat(Provider::Custom);
+	if (chat.waiting) {
+		return false;
+	}
+	chat = State();
+	Core::App().settings().writePref<QByteArray>(kEndpointPref, normalized.toUtf8());
+	Core::App().saveSettingsDelayed();
+	Updates().fire({});
+	return true;
 }
 
 Provider ChatProvider() {
@@ -521,19 +838,27 @@ bool SetChatProvider(Provider provider) {
 }
 
 [[nodiscard]] static std::string ChatModelPref(Provider provider) {
-	return "telega.ai.model." + std::string(kProviderSlugs[int(provider)]);
+	const auto key = "telega.ai.model." + std::string(kProviderSlugs[int(provider)]);
+	return (provider == Provider::Custom)
+		? key + "." + CustomEndpointId().toStdString()
+		: key;
 }
 
 [[nodiscard]] static bool ValidChatModel(Provider provider, const QString &name) {
-	if (provider == Provider::Gemini) {
+	if (UsesGeminiApi(provider)) {
 		return ValidModelName(name);
 	}
 	static const auto simple = QRegularExpression(u"\\A[A-Za-z0-9_.:-]{1,120}\\z"_q);
 	static const auto qualified = QRegularExpression(
 		u"\\A[A-Za-z0-9_.:-]{1,60}/[A-Za-z0-9_.:-]{1,100}\\z"_q);
-	return (provider == Provider::Perplexity)
-		? (name == u"auto"_q || qualified.match(name).hasMatch())
-		: simple.match(name).hasMatch();
+	if (provider == Provider::Perplexity) {
+		return name == u"auto"_q || qualified.match(name).hasMatch();
+	} else if (ChatCompletions(provider)) {
+		static const auto compatible = QRegularExpression(
+			u"\\A[A-Za-z0-9][A-Za-z0-9_.:/-]{0,199}\\z"_q);
+		return compatible.match(name).hasMatch();
+	}
+	return simple.match(name).hasMatch();
 }
 
 QString ChatModelName(Provider provider) {
@@ -558,12 +883,14 @@ bool SetChatModelName(Provider provider, const QString &model) {
 			ChatModelPref(provider), model.toUtf8());
 		Core::App().saveSettingsDelayed();
 	}
+	Updates().fire({});
 	return true;
 }
 
-void FetchModels(Provider provider, Fn<void(QStringList)> done) {
-	if (!HasKey(provider) && provider != Provider::Perplexity) {
-		done({});
+void FetchModels(Provider provider, Fn<void(QStringList, QString)> done) {
+	const auto error = ChatConnectionError(provider, false);
+	if (!error.isEmpty()) {
+		done({}, error);
 		return;
 	}
 	const auto urls = std::array{
@@ -572,10 +899,13 @@ void FetchModels(Provider provider, Fn<void(QStringList)> done) {
 		u"https://api.anthropic.com/v1/models?limit=100"_q,
 		u"https://api.perplexity.ai/v1/models"_q,
 	};
-	auto request = QNetworkRequest(QUrl(urls[int(provider)]));
+	const auto url = ChatCompletions(provider)
+		? ChatApiBase(provider) + u"/models"_q
+		: urls[UsesGeminiApi(provider) ? 0 : int(provider)];
+	auto request = QNetworkRequest(QUrl(url));
 	request.setTransferTimeout(15000);
 	Authorize(request, provider);
-	const auto reply = Network()->get(request);
+	const auto reply = Network(true, IsLoopback(request.url()))->get(request);
 	constexpr auto kMaxBytes = 1024 * 1024;
 	reply->setReadBufferSize(kMaxBytes);
 	QObject::connect(reply, &QNetworkReply::readyRead, reply, [=] {
@@ -586,7 +916,7 @@ void FetchModels(Provider provider, Fn<void(QStringList)> done) {
 	QObject::connect(reply, &QNetworkReply::finished, reply, [=, done = std::move(done)] {
 		auto names = QStringList();
 		if (reply->error() == QNetworkReply::NoError && reply->bytesAvailable() < kMaxBytes) {
-			const auto gemini = (provider == Provider::Gemini);
+			const auto gemini = UsesGeminiApi(provider);
 			const auto models = QJsonDocument::fromJson(reply->readAll()).object()
 				.value(gemini ? u"models"_q : u"data"_q).toArray();
 			for (const auto &model : models) {
@@ -605,11 +935,15 @@ void FetchModels(Provider provider, Fn<void(QStringList)> done) {
 				}
 			}
 		}
-		if (provider == Provider::Perplexity && !names.contains(u"auto"_q)) {
+		const auto error = (reply->error() != QNetworkReply::NoError)
+			? NetworkError(provider, reply)
+			: QString();
+		if (error.isEmpty() && provider == Provider::Perplexity
+			&& !names.contains(u"auto"_q)) {
 			names.push_front(u"auto"_q);
 		}
 		reply->deleteLater();
-		done(std::move(names));
+		done(std::move(names), error);
 	});
 }
 
@@ -643,7 +977,7 @@ void Transcribe(
 		} } },
 		{ u"generationConfig"_q, QJsonObject{ { u"maxOutputTokens"_q, 4096 } } },
 	}).toJson(QJsonDocument::Compact);
-	const auto reply = Network()->post(request, body);
+	const auto reply = Network(false)->post(request, body);
 	constexpr auto kMaxReply = 512 * 1024;
 	reply->setReadBufferSize(kMaxReply);
 	QObject::connect(reply, &QNetworkReply::readyRead, reply, [=] {
@@ -675,6 +1009,87 @@ void Transcribe(
 	});
 }
 
+std::vector<AiChatTopic> AiChatTopics() {
+	const auto provider = ChatProvider();
+	LoadHistory(provider);
+	auto &chat = Chat(provider);
+	if (chat.activeTopic.isEmpty() && chat.general.preview.isEmpty()) {
+		for (auto i = chat.history.rbegin(); i != chat.history.rend(); ++i) {
+			if (!i->error) {
+				chat.general.preview = i->text.left(160).simplified();
+				chat.general.date = i->date;
+				break;
+			}
+		}
+	}
+	auto result = std::vector{ chat.general };
+	result.insert(result.end(), chat.topics.begin(), chat.topics.end());
+	return result;
+}
+
+QString AiChatSelectedTopic() {
+	const auto provider = ChatProvider();
+	LoadTopics(provider);
+	return Chat(provider).activeTopic;
+}
+
+bool AiChatSwitchTopic(const QString &id) {
+	const auto provider = ChatProvider();
+	LoadTopics(provider);
+	auto &chat = Chat(provider);
+	if (!Core::Telega::UseMaterial3Style() || chat.waiting || !FindTopic(chat, id)) {
+		return false;
+	}
+	if (id == chat.activeTopic) {
+		return true;
+	}
+	const auto previous = std::exchange(chat.activeTopic, id);
+	if (!SaveTopics(provider)) {
+		chat.activeTopic = previous;
+		return false;
+	}
+	chat.loaded = false;
+	chat.history.clear();
+	LoadHistory(provider);
+	Updates().fire({});
+	return true;
+}
+
+bool AiChatCreateTopic() {
+	const auto provider = ChatProvider();
+	LoadTopics(provider);
+	auto &chat = Chat(provider);
+	if (!Core::Telega::UseMaterial3Style() || chat.waiting
+		|| chat.topics.size() >= kTopicLimit) {
+		return false;
+	}
+	const auto id = QUuid::createUuid().toString(QUuid::Id128);
+	chat.topics.push_back({ .id = id, .date = base::unixtime::now() });
+	if (!AiChatSwitchTopic(id)) {
+		chat.topics.pop_back();
+		return false;
+	}
+	return true;
+}
+
+bool AiChatRenameTopic(const QString &id, const QString &title) {
+	const auto provider = ChatProvider();
+	LoadTopics(provider);
+	auto &chat = Chat(provider);
+	const auto topic = FindTopic(chat, id);
+	const auto name = title.simplified();
+	if (!topic || id.isEmpty() || name.isEmpty() || name.size() > 80) {
+		return false;
+	}
+	const auto previous = std::exchange(topic->title, name);
+	if (!SaveTopics(provider)) {
+		topic->title = previous;
+		return false;
+	}
+	Updates().fire({});
+	return true;
+}
+
 const std::vector<AiChatMessage> &AiChatHistory() {
 	const auto provider = ChatProvider();
 	LoadHistory(provider);
@@ -693,10 +1108,10 @@ rpl::producer<> AiChatUpdates() {
 	return Updates().events();
 }
 
-bool AiChatClear(Provider provider) {
+bool AiChatClear(Provider provider, const QString &topic) {
 	LoadHistory(provider);
 	auto &chat = Chat(provider);
-	if (chat.waiting) {
+	if (chat.waiting || chat.activeTopic != topic) {
 		return false;
 	}
 	auto file = QFile(HistoryPath(provider));
@@ -704,6 +1119,7 @@ bool AiChatClear(Provider provider) {
 		return false;
 	}
 	chat.history.clear();
+	UpdateTopicPreview(provider);
 	Updates().fire({});
 	return true;
 }
@@ -715,25 +1131,10 @@ void AiChatCancel() {
 	}
 }
 
-bool AiChatSend(
-		const QString &text) {
-	const auto provider = ChatProvider();
-	LoadHistory(provider);
+namespace {
+
+void StartChatRequest(Provider provider) {
 	auto &chat = Chat(provider);
-	const auto input = text.trimmed();
-	if (input.isEmpty() || chat.waiting) {
-		return false;
-	} else if (chat.key.isEmpty() || input.size() > 16000) {
-		return false;
-	}
-	if (chat.history.size() >= 100) {
-		chat.history.erase(chat.history.begin(), chat.history.begin() + 2);
-	}
-	chat.history.push_back({
-		.user = true,
-		.text = input,
-		.date = base::unixtime::now(),
-	});
 	chat.waiting = true;
 	chat.partial = QString();
 	SaveHistory(provider);
@@ -745,7 +1146,9 @@ bool AiChatSend(
 		chat.partial = QString();
 		chat.history.push_back({
 			.error = !ok,
-			.text = answer.isEmpty() ? u"Canceled"_q : answer.left(16000),
+			.text = answer.isEmpty()
+				? Localized(u"Запрос остановлен."_q, u"Request stopped."_q)
+				: answer.left(16000),
 			.date = base::unixtime::now(),
 		});
 		SaveHistory(provider);
@@ -754,6 +1157,45 @@ bool AiChatSend(
 		Chat(provider).partial = partial;
 		Updates().fire({});
 	});
+}
+
+} // namespace
+
+bool AiChatSend(
+		const QString &text) {
+	const auto provider = ChatProvider();
+	LoadHistory(provider);
+	auto &chat = Chat(provider);
+	const auto input = text.trimmed();
+	if (input.isEmpty() || chat.waiting) {
+		return false;
+	} else if (!ChatConnectionError(provider).isEmpty() || input.size() > 16000) {
+		return false;
+	}
+	if (chat.history.size() >= 100) {
+		chat.history.erase(chat.history.begin(), chat.history.begin() + 2);
+	}
+	chat.history.push_back({
+		.user = true,
+		.text = input,
+		.date = base::unixtime::now(),
+	});
+	StartChatRequest(provider);
+	return true;
+}
+
+bool AiChatRetry() {
+	const auto provider = ChatProvider();
+	LoadHistory(provider);
+	auto &chat = Chat(provider);
+	if (chat.waiting || !ChatConnectionError(provider).isEmpty()
+		|| chat.history.size() < 2
+		|| !chat.history.back().error
+		|| !chat.history[chat.history.size() - 2].user) {
+		return false;
+	}
+	chat.history.pop_back();
+	StartChatRequest(provider);
 	return true;
 }
 

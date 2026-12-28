@@ -143,6 +143,9 @@ public:
 	virtual void fitWidthToSections();
 
 	void setRippleTopRoundRadius(int radius);
+	void setPillSelection() {
+		_pillSelection = true;
+	}
 
 protected:
 	void paintEvent(QPaintEvent *e) override;
@@ -164,6 +167,7 @@ private:
 	std::optional<Ui::RoundRect> _bar;
 	std::optional<Ui::RoundRect> _barActive;
 	int _rippleTopRoundRadius = 0;
+	bool _pillSelection = false;
 
 
 };

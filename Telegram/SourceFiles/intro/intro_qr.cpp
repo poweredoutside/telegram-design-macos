@@ -123,7 +123,19 @@ namespace {
 	std::move(
 		palettes
 	) | rpl::map([] {
-		return TelegramLogoImage();
+		const auto size = st::introQrCenterSize * style::DevicePixelRatio();
+		auto image = QImage(size, size, QImage::Format_ARGB32_Premultiplied);
+		image.fill(Qt::transparent);
+		auto painter = QPainter(&image);
+		painter.setRenderHint(QPainter::Antialiasing);
+		painter.setRenderHint(QPainter::SmoothPixmapTransform);
+		painter.setPen(Qt::NoPen);
+		painter.setBrush(QColor(255, 105, 84));
+		painter.drawRoundedRect(image.rect(), size / 4., size / 4.);
+		painter.drawImage(QRect(size / 10, size / 5,
+			size * 4 / 5, size * 3 / 5),
+			QImage(u":/gui/telega-mark-white.png"_q));
+		return image;
 	}) | rpl::on_next([=](QImage &&image) {
 		state->center = std::move(image);
 	}, result->lifetime());

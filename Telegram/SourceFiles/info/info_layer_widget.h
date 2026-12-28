@@ -14,6 +14,10 @@ namespace Window {
 class SessionController;
 } // namespace Window
 
+namespace Settings {
+class Sidebar;
+} // namespace Settings
+
 namespace Info {
 
 class Memento;
@@ -44,6 +48,7 @@ public:
 	bool closeByBackButton() override;
 
 	static int MinimalSupportedWidth();
+	[[nodiscard]] static int MaterialSidebarMinWidth();
 	[[nodiscard]] static QSize MaxVisibleSize(QSize parent);
 
 	~LayerWidget();
@@ -74,9 +79,12 @@ private:
 	void setContentHeight(int height);
 	void unregisterActiveLayerSection();
 	[[nodiscard]] QRect countGeometry(int newWidth);
+	[[nodiscard]] bool hasMaterialSettings() const;
+	void updateSettingsSidebar(int available);
 
 	not_null<Window::SessionController*> _controller;
 	object_ptr<WrapWidget> _contentWrap;
+	object_ptr<::Settings::Sidebar> _settingsSidebar = { nullptr };
 
 	int _desiredHeight = 0;
 	int _contentWrapHeight = 0;

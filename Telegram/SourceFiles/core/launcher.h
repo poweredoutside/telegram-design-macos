@@ -32,6 +32,7 @@ public:
 	const QStringList &arguments() const;
 	QString initialWorkingDir() const;
 	bool customWorkingDir() const;
+	[[nodiscard]] const QString &taskbarCommand() const;
 
 	uint64 installationTag() const;
 	QByteArray instanceHash() const;
@@ -90,6 +91,7 @@ private:
 
 	QString _initialWorkingDir;
 	QString _customWorkingDir;
+	QString _taskbarCommand;
 
 };
 

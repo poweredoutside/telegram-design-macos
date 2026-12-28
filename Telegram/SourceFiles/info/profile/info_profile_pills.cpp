@@ -94,7 +94,8 @@ PillsRow::PillsRow(
 	parent,
 	user,
 	rpl::duplicate(edgeColor)))
-, _music(std::make_unique<MusicButton>(parent)) {
+, _music(std::make_unique<MusicButton>(parent,
+	Core::Telega::UseMaterial3Style() && user->isSelf())) {
 	const auto balance = _balance.get();
 	balance->setClickedCallback([=] {
 		if (balance->actionable()) {
@@ -137,7 +138,10 @@ PillsRow::PillsRow(
 		_reserve = rpl::combine(
 			balance->shownValue(),
 			music->shownValue()
-		) | rpl::map([](bool hasBalance, bool hasMusic) {
+		) | rpl::map([=](bool hasBalance, bool hasMusic) {
+			if (hasMusic && Core::Telega::UseMaterial3Style() && user->isSelf()) {
+				return style::ConvertScale(72) + 2 * st::infoProfileTopBarPillsSkip;
+			}
 			return (hasBalance || hasMusic)
 				? st::infoProfileTopBarPillsReserve
 				: 0;
@@ -145,6 +149,7 @@ PillsRow::PillsRow(
 	}
 
 	rpl::merge(
+		_reserve.value() | rpl::to_empty,
 		balance->naturalWidthValue() | rpl::to_empty,
 		balance->shownValue() | rpl::to_empty,
 		music->naturalWidthValue() | rpl::to_empty,
@@ -205,8 +210,13 @@ void PillsRow::layout() {
 	}
 	auto musicWidth = 0;
 	if (hasMusic) {
-		_music->resizeToNaturalWidth(
-			std::max(available - gap - balanceWidth, 0));
+		const auto width = std::max(available - gap - balanceWidth, 0);
+		if (Core::Telega::UseMaterial3Style() && _reserve.current()
+				> st::infoProfileTopBarPillsReserve) {
+			_music->resizeToWidth(width);
+		} else {
+			_music->resizeToNaturalWidth(width);
+		}
 		musicWidth = _music->width();
 	}
 	const auto left = padding.left()

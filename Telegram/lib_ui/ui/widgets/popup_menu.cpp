@@ -41,8 +41,9 @@ constexpr auto kSubmenuAimDelay = crl::time(300);
 
 int PopupRadius(const style::PopupMenu &st) {
 	return (style::MaterialDesign().enabled
+		&& style::MaterialDesign().roundedMenu
 		&& st.radius >= st::defaultPopupMenu.radius)
-		? std::max(st.radius, style::ConvertScale(14))
+		? std::max(st.radius, style::ConvertScale(18))
 		: st.radius;
 }
 

@@ -1,0 +1,3 @@
+#pragma once
+
+#define TELEGA_COMPLAINTS_URL "@telega_complaints_url@"

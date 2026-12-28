@@ -60,6 +60,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_forum_topic.h"
 #include "data/data_message_reactions.h"
 #include "data/data_session.h"
+#include "ui/telega_badge.h"
 #include "data/data_user.h"
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
@@ -1622,6 +1623,7 @@ QSize Message::performCountOptimalSize() {
 					: item->displayHiddenSenderInfo()->nameText();
 				auto namew = st::msgPadding.left()
 					+ FromNameVerificationSkip(FromNameVerificationId(from))
+					+ Ui::TelegaBadgesForPeer(from).width(kMaxWidth)
 					+ name.maxWidth()
 					+ (_fromNameStatus
 						? st::dialogsPremiumIcon.icon.width()
@@ -2112,12 +2114,36 @@ void Message::draw(Painter &p, const PaintContext &context) const {
 		if (mediaOnTop) {
 			trect.setY(trect.y() - st::msgPadding.top());
 		} else {
-			paintFromName(p, trect, context);
+			const auto paintIdentity = [&](auto method) {
+				if (!context.snapshotHideNames) {
+					(this->*method)(p, trect, context);
+					return;
+				}
+				const auto top = trect.top();
+				p.save();
+				p.setOpacity(0.);
+				(this->*method)(p, trect, context);
+				p.restore();
+				const auto height = trect.top() - top;
+				if (height > 0) {
+					const auto inset = st::lineWidth * 3;
+					p.save();
+					p.setPen(Qt::NoPen);
+					p.setBrush(stm->msgDateFg->c);
+					p.drawRoundedRect(
+						QRect(trect.x(), top + inset,
+							trect.width() * 2 / 3, std::max(height - 2 * inset, 1)),
+						inset,
+						inset);
+					p.restore();
+				}
+			};
+			paintIdentity(&Message::paintFromName);
 			paintEphemeralBadge(p, trect, context);
-			paintTopicButton(p, trect, context);
-			paintForwardedInfo(p, trect, context);
-			paintViaBotIdInfo(p, trect, context);
-			paintReplyInfo(p, trect, context);
+			paintIdentity(&Message::paintTopicButton);
+			paintIdentity(&Message::paintForwardedInfo);
+			paintIdentity(&Message::paintViaBotIdInfo);
+			paintIdentity(&Message::paintReplyInfo);
 			paintSummaryHeaderInfo(p, trect, context);
 		}
 		if (entry) {
@@ -2254,8 +2280,11 @@ void Message::draw(Painter &p, const PaintContext &context) const {
 				p.setOpacity(o);
 			}
 		}
-		ensureSummarizeButton();
-		if (const auto size = rightActionSize(); size || _summarize) {
+		if (!context.snapshot) {
+			ensureSummarizeButton();
+		}
+		if (const auto size = rightActionSize();
+			!context.snapshot && (size || _summarize)) {
 			const auto rightActionWidth = size
 				? size->width()
 				: _summarize->size().width();
@@ -2594,12 +2623,22 @@ void Message::paintFromName(
 		availableWidth);
 	availableLeft += verificationSkip;
 	availableWidth -= verificationSkip;
-	const auto info = from ? nullptr : item->displayHiddenSenderInfo();
-	Assert(from || info);
 	const auto nameFg = FromNameFg(
 		context,
 		colorIndex(),
 		colorCollectible());
+	const auto badges = Ui::TelegaBadgesForPeer(from);
+	badges.paint(
+		p,
+		{ availableLeft, trect.top() + st::msgNameFont->height / 2 },
+		availableWidth,
+		0,
+		nameFg);
+	const auto telegaSkip = badges.width(availableWidth);
+	availableLeft += telegaSkip;
+	availableWidth -= telegaSkip;
+	const auto info = from ? nullptr : item->displayHiddenSenderInfo();
+	Assert(from || info);
 	const auto nameText = [&] {
 		if (from) {
 			validateFromNameText(from);
@@ -2678,7 +2717,7 @@ void Message::paintFromName(
 		QRect(
 			trect.left(),
 			trect.top(),
-			verificationSkip + nameWidth,
+			verificationSkip + telegaSkip + nameWidth,
 			st::msgNameFont->height),
 		trect.topLeft());
 	paintFromNameVerification(
@@ -4337,6 +4376,9 @@ bool Message::getStateFromName(
 			availableWidth);
 		availableLeft += verificationSkip;
 		availableWidth -= verificationSkip;
+		const auto telegaSkip = Ui::TelegaBadgesForPeer(from).width(availableWidth);
+		availableLeft += telegaSkip;
+		availableWidth -= telegaSkip;
 		const auto nameText = [&]() -> const Ui::Text::String * {
 			if (from) {
 				validateFromNameText(from);
@@ -5450,7 +5492,7 @@ void Message::drawInfo(
 		int bottom,
 		int width,
 		InfoDisplayType type) const {
-	if (hidesBottomInfo()) {
+	if (context.snapshotHideTime || hidesBottomInfo()) {
 		return;
 	}
 	p.setFont(st::msgDateFont);
@@ -6494,8 +6536,10 @@ void Message::fromNameUpdated(int width) const {
 	const auto nameLineWidth = width
 		- st::msgPadding.left()
 		- st::msgPadding.right();
-	const auto available = nameLineWidth
-		- FromNameVerificationSkip(FromNameVerificationId(from), nameLineWidth)
+	const auto afterVerification = nameLineWidth
+		- FromNameVerificationSkip(FromNameVerificationId(from), nameLineWidth);
+	const auto available = afterVerification
+		- Ui::TelegaBadgesForPeer(from).width(afterVerification)
 		- (_fromNameStatus
 			? (st::dialogsPremiumIcon.icon.width()
 				+ st::msgServiceFont->spacew)

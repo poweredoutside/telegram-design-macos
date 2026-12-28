@@ -504,6 +504,10 @@ bool Launcher::customWorkingDir() const {
 	return !_customWorkingDir.isEmpty();
 }
 
+const QString &Launcher::taskbarCommand() const {
+	return _taskbarCommand;
+}
+
 void Launcher::prepareSettings() {
 	auto path = base::Platform::CurrentExecutablePath(_argc, _argv);
 	LOG(("Executable path before check: %1").arg(path));
@@ -604,6 +608,7 @@ void Launcher::processArguments() {
 		{ "-tosettings"     , KeyFormat::NoValues },
 		{ "-startintray"    , KeyFormat::NoValues },
 		{ "-quit"           , KeyFormat::NoValues },
+		{ "-telega-task"    , KeyFormat::OneValue },
 		{ "-workdir"        , KeyFormat::OneValue },
 		{ "--"              , KeyFormat::AllLeftValues },
 		{ "-scale"          , KeyFormat::OneValue },
@@ -653,6 +658,11 @@ void Launcher::processArguments() {
 	gStartToSettings = parseResult.contains("-tosettings");
 	gStartInTray = parseResult.contains("-startintray");
 	gQuit = parseResult.contains("-quit");
+	const auto task = parseResult.value("-telega-task").value(0);
+	if (task == u"streamer-on"_q || task == u"streamer-off"_q
+		|| task == u"ghost-on"_q || task == u"ghost-off"_q) {
+		_taskbarCommand = task;
+	}
 	_customWorkingDir = parseResult.value("-workdir", {}).join(QString());
 	if (!_customWorkingDir.isEmpty()) {
 		_customWorkingDir = QDir(_customWorkingDir).absolutePath() + '/';

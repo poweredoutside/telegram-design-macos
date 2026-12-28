@@ -163,7 +163,7 @@ SectionBuilder::SectionBuilder(BuildContext context)
 	}
 }
 
-void SectionBuilder::enableGroupedLayout() {
+void SectionBuilder::enableGroupedLayout(bool fullWidth) {
 	if (_groupedLayout
 		|| (!Core::Telega::UseMacOSStyle()
 			&& !(Core::Telega::UseMaterial3Style()
@@ -173,7 +173,7 @@ void SectionBuilder::enableGroupedLayout() {
 	}
 	_groupedLayout = true;
 	if (const auto ctx = std::get_if<WidgetContext>(&_context)) {
-		ctx->container = AddGroupedSettingsContent(ctx->container);
+		ctx->container = AddGroupedSettingsContent(ctx->container, fullWidth);
 	}
 }
 

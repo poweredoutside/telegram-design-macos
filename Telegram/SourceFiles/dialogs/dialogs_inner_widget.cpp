@@ -7,7 +7,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "dialogs/dialogs_inner_widget.h"
 #include "api/api_telega_badges.h"
+#include "api/api_telega_moderation.h"
 #include "core/core_telega_preferences.h"
+#include "ui/style/style_material.h"
 
 #include "api/api_chat_filters.h"
 #include "api/api_feed_events.h"
@@ -145,6 +147,16 @@ const style::PopupMenu &GlassChatContextMenuStyle() {
 		return result;
 	}();
 	return result;
+}
+
+[[nodiscard]] qint64 TelegaMarkKey(History *history) {
+	if (!history || history->peer->isSelf()) {
+		return 0;
+	}
+	const auto peer = history->peer->migrateTo()
+		? history->peer->migrateTo()
+		: history->peer.get();
+	return Api::TelegaModeration::PeerKey(peer->id);
 }
 
 [[nodiscard]] uint64 RowsCacheKey(Entry *entry) {
@@ -359,6 +371,27 @@ InnerWidget::InnerWidget(
 
 	_communityViewable.setRepaint([=] { update(); });
 	Api::TelegaBadges::Changes() | rpl::on_next([=] { update(); }, lifetime());
+	Api::TelegaModeration::Changes() | rpl::on_next([=](qint64 peer) {
+		if (!isVisible() || session().isTestMode()) {
+			return;
+		}
+		const auto &list = _shownList->all();
+		const auto skip = dialogsOffset();
+		for (auto i = list.findByY(_visibleTop - skip); i != list.cend(); ++i) {
+			const auto row = (*i).get();
+			if (row->top() >= _visibleBottom - skip) {
+				break;
+			}
+			if (TelegaMarkKey(row->history()) == peer) {
+				invalidateCachedRow(RowsCacheKey(row->entry()));
+				update();
+				break;
+			}
+		}
+		if (_state == WidgetState::Filtered) {
+			update();
+		}
+	}, lifetime());
 
 	Core::Telega::DisplayValue(
 		Core::Telega::DisplayOption::TimeWithSeconds
@@ -1171,6 +1204,37 @@ void InnerWidget::paintEvent(QPaintEvent *e) {
 	if (!_savedSublists && _controller->contentOverlapped(this, e)) {
 		return;
 	}
+	if (Api::TelegaModeration::Available() && !session().isTestMode()) {
+		auto peers = std::vector<qint64>();
+		const auto addPeer = [&](History *history) {
+			if (const auto key = TelegaMarkKey(history)) {
+				peers.push_back(key);
+			}
+		};
+		if (_state == WidgetState::Default) {
+			const auto &list = _shownList->all();
+			const auto skip = dialogsOffset();
+			for (auto i = list.findByY(_visibleTop - skip); i != list.cend(); ++i) {
+				const auto row = (*i).get();
+				if (row->top() >= _visibleBottom - skip) {
+					break;
+				}
+				addPeer(row->history());
+			}
+		} else if (_state == WidgetState::Filtered) {
+			const auto top = _visibleTop - filteredOffset();
+			const auto bottom = _visibleBottom - filteredOffset();
+			const auto count = int(_filterResults.size());
+			for (auto i = filteredIndex(top); i < count; ++i) {
+				const auto &result = _filterResults[i];
+				if (result.top >= bottom) {
+					break;
+				}
+				addPeer(result.row->history());
+			}
+		}
+		Api::TelegaModeration::TrackVisible(this, std::move(peers));
+	}
 	const auto activeEntry = _controller->activeChatEntryCurrent();
 	const auto videoPaused = _controller->isGifPausedAtLeastFor(
 		Window::GifPauseReason::Any);
@@ -1236,6 +1300,16 @@ void InnerWidget::paintEvent(QPaintEvent *e) {
 		}
 
 		context.st = (forum || monoforum) ? &st::forumDialogRow : _st.get();
+		const auto grouped = Core::Telega::UseMaterial3Style()
+			&& (_state == WidgetState::Default);
+		context.firstCardRow = grouped
+			&& (row->index() == (_skipTopDialog ? 1 : 0));
+		context.lastCardRow = grouped && (row->index() + 1 == _shownList->size());
+		if (Core::Telega::UseMaterial3Style() && !_filterResults.empty()
+			&& _state != WidgetState::Default) {
+			context.firstCardRow = row == _filterResults.front().row;
+			context.lastCardRow = row == _filterResults.back().row;
+		}
 
 		const auto videoUserpic = validateVideoUserpic(row);
 		const auto cacheRatio = style::DevicePixelRatio();
@@ -1247,6 +1321,8 @@ void InnerWidget::paintEvent(QPaintEvent *e) {
 			? (row->key() == _chatPreviewRow.key)
 			: selected;
 		const auto cacheAllowed = _rowsScrollCache.scrolling()
+			&& !context.firstCardRow
+			&& !context.lastCardRow
 			&& (!videoUserpic || !context.narrow)
 			&& !active
 			&& !cacheSelected
@@ -1738,6 +1814,8 @@ void InnerWidget::paintEvent(QPaintEvent *e) {
 						.active = active,
 						.selected = selected,
 						.paused = videoPaused,
+						.firstCardRow = (from == 0),
+						.lastCardRow = (from + 1 == _peerSearchResults.size()),
 					});
 					p.translate(0, DefaultRowStyle().height);
 				}
@@ -2065,6 +2143,19 @@ void InnerWidget::paintPeerSearchResult(
 		not_null<const PeerSearchResult*> result,
 		const Ui::PaintContext &context) {
 	QRect fullRect(0, 0, context.width, DefaultRowStyle().height);
+	const auto grouped = Core::Telega::UseMaterial3Style()
+		&& style::MaterialDesign().roundedSelection;
+	p.save();
+	const auto restore = gsl::finally([&] { p.restore(); });
+	if (grouped) {
+		p.fillRect(fullRect, currentBg());
+		const auto inset = style::ConvertScale(5);
+		const auto path = Ui::MaterialRowPath(
+			fullRect.adjusted(inset, 1, -inset, -1),
+			context.firstCardRow, context.lastCardRow);
+		p.setRenderHint(QPainter::Antialiasing);
+		p.setClipPath(path, Qt::IntersectClip);
+	}
 	p.fillRect(
 		fullRect,
 		(context.active
@@ -2072,6 +2163,10 @@ void InnerWidget::paintPeerSearchResult(
 			: context.selected
 			? st::dialogsBgOver
 			: currentBg()));
+	if (grouped && !context.active && !context.selected) {
+		p.fillRect(fullRect, style::MaterialTone(
+			currentBg().color(), st::windowFg->c, .055));
+	}
 	if (!context.active) {
 		result->row.paintRipple(p, 0, 0, context.width);
 	}
@@ -4505,6 +4600,7 @@ void InnerWidget::showEvent(QShowEvent *e) {
 }
 
 void InnerWidget::hideEvent(QHideEvent *e) {
+	Api::TelegaModeration::TrackVisible(this, {});
 	_listViews->setShown(false);
 }
 

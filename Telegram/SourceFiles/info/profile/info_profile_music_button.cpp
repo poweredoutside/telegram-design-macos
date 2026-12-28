@@ -10,6 +10,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/effects/animation_value.h"
 #include "ui/color_contrast.h"
 #include "ui/painter.h"
+#include "ui/style/style_core_scale.h"
+#include "ui/style/style_material.h"
 #include "ui/ui_utility.h"
 
 #include "styles/style_info.h"
@@ -72,9 +74,10 @@ int PillArrowTop() {
 	return int(base::SafeRound(PillTextBaseline() - (figure + arrow) / 2.));
 }
 
-MusicButton::MusicButton(QWidget *parent)
+MusicButton::MusicButton(QWidget *parent, bool material)
 : AbstractButton(parent)
 , _colors(ComputePillColors(std::nullopt))
+, _material(material)
 , _noteSymbol(u"♫"_q + QChar(' '))
 , _noteWidth(st::infoProfileBalancePillLabelFont->width(_noteSymbol))
 , _baseline(PillTextBaseline())
@@ -184,6 +187,34 @@ void MusicButton::paintEvent(QPaintEvent *e) {
 	}
 	auto p = QPainter(this);
 	p.setOpacity(_opacity);
+	if (_material) {
+		const auto inset = style::ConvertScale(10);
+		const auto side = height() - 2 * inset;
+		const auto radius = style::ConvertScale(18);
+		p.setRenderHint(QPainter::Antialiasing);
+		p.setPen(Qt::NoPen);
+		p.setBrush(style::MaterialTone(st::boxBg->c, st::windowFg->c,
+			isOver() ? .1 : .045));
+		p.drawRoundedRect(rect(), radius, radius);
+		const auto icon = QRect(inset, inset, side, side);
+		p.setBrush(style::MaterialTone(st::boxBg->c, st::windowActiveTextFg->c, .15));
+		p.drawRoundedRect(icon, inset, inset);
+		if (_cover.isNull()) {
+			p.setFont(st::semiboldFont);
+			p.setPen(st::windowActiveTextFg);
+			p.drawText(icon, Qt::AlignCenter, u"♫"_q);
+		} else {
+			p.setRenderHint(QPainter::SmoothPixmapTransform);
+			p.drawImage(icon, _cover);
+		}
+		const auto left = icon.right() + inset;
+		const auto available = std::max(0, width() - left - inset);
+		p.setFont(st::semiboldFont);
+		p.setPen(st::windowFg);
+		p.drawText(QRect(left, 0, available, height()), Qt::AlignVCenter,
+			st::semiboldFont->elided(accessibleName(), available));
+		return;
+	}
 	PaintPillBackground(p, rect(), _colors);
 	validateCache();
 	p.drawImage(0, 0, _cache);
@@ -263,6 +294,9 @@ void MusicButton::paintRun(
 }
 
 int MusicButton::resizeGetHeight(int newWidth) {
+	if (_material) {
+		return style::ConvertScale(72);
+	}
 	refreshShares(newWidth);
 	return st::infoProfileBalancePillHeight;
 }

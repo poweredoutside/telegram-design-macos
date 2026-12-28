@@ -240,7 +240,7 @@ object_ptr<Ui::RpWidget> InnerWidget::setupContent(
 
 	const auto thirdColumn = (_controller->wrap() == Wrap::Side);
 	const auto bot = (_topic || _sublist) ? nullptr : _peer->asBot();
-	const auto tabs = (UseProfileMediaTabs() || unigram) && !thirdColumn;
+	const auto tabs = !material && (UseProfileMediaTabs() || unigram) && !thirdColumn;
 	auto sharedTracker = Ui::MultiSlideTracker();
 	if (!tabs) {
 		auto sharedMediaWidget = SetupSharedMediaClassic(
@@ -391,7 +391,8 @@ object_ptr<Ui::RpWidget> InnerWidget::setupContent(
 		_controller,
 		result.data(),
 		_peer));
-	if (!unigram || !tabs || _peer->isBot()) {
+	if (!(material && !_peer->isBot())
+		&& (!unigram || !tabs || _peer->isBot())) {
 		blocks.addSeparator();
 		AddActionsBlocks(blocks, _controller, _peer);
 	}

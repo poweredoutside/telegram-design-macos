@@ -566,6 +566,49 @@ void SetPreferredInterfaceStyle(InterfaceStyle style) {
 	App().saveSettingsDelayed();
 }
 
+namespace {
+
+rpl::event_stream<EffectSettings> &EffectChanges() {
+	static auto changes = rpl::event_stream<EffectSettings>();
+	return changes;
+}
+
+} // namespace
+
+EffectSettings ReadEffectSettings() {
+	auto &settings = App().settings();
+	const auto date = QDate::currentDate();
+	const auto holidays = (date.month() == 12 && date.day() >= 24)
+		|| (date.month() == 1 && date.day() == 1);
+	const auto fallback = holidays && style::MaterialDesign().expressive
+		? FallingEffect::Snow
+		: FallingEffect::None;
+	return {
+		.effect = FallingEffect(std::clamp(settings.readPref<int>(
+			"telega.material.effect", int(fallback)), 0, 4)),
+		.density = std::clamp(settings.readPref<int>(
+			"telega.material.effect-density", 100), 25, 200),
+		.opacity = std::clamp(settings.readPref<int>(
+			"telega.material.effect-opacity", 100), 0, 100),
+		.speed = std::clamp(settings.readPref<int>(
+			"telega.material.effect-speed", 100), 25, 200),
+	};
+}
+
+rpl::producer<EffectSettings> EffectSettingsValue() {
+	return EffectChanges().events_starting_with_copy(ReadEffectSettings());
+}
+
+void SetEffectSettings(EffectSettings settings) {
+	auto &prefs = App().settings();
+	prefs.writePref<int>("telega.material.effect", int(settings.effect));
+	prefs.writePref<int>("telega.material.effect-density", settings.density);
+	prefs.writePref<int>("telega.material.effect-opacity", settings.opacity);
+	prefs.writePref<int>("telega.material.effect-speed", settings.speed);
+	App().saveSettingsDelayed();
+	EffectChanges().fire_copy(settings);
+}
+
 bool PreferredMaterialOption(MaterialOption option) {
 	return App().settings().readPref<bool>(
 		kMaterialKeys[int(option)],

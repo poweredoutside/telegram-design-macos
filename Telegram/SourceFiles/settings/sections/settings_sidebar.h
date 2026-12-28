@@ -17,7 +17,8 @@ public:
 		not_null<Window::SessionController*> controller,
 		Fn<void()> menu,
 		Fn<void()> repaintBackdrop,
-		Fn<void()> close);
+		Fn<void()> close,
+		Fn<void(Type)> openInLayer = nullptr);
 	[[nodiscard]] Type selected() const {
 		return _selected.current();
 	}

@@ -8,6 +8,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "info/profile/info_profile_shared_media_classic.h"
 
 #include "core/ui_integration.h"
+#include "core/core_telega_preferences.h"
+#include "settings/settings_common.h"
+#include "ui/style/style_material.h"
 #include "data/components/recent_shared_media_gifts.h"
 #include "data/stickers/data_custom_emoji.h"
 #include "data/data_channel.h"
@@ -26,6 +29,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "info/stories/info_stories_widget.h"
 #include "info/info_controller.h"
 #include "info/info_memento.h"
+#include "info/info_wrap_widget.h"
 #include "main/main_session.h"
 #include "ui/text/text_utilities.h"
 #include "ui/widgets/buttons.h"
@@ -34,6 +38,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "window/window_session_controller.h"
 
 #include "styles/style_info.h"
+#include "styles/style_profile.h"
 
 namespace Info::Profile {
 namespace {
@@ -370,7 +375,13 @@ object_ptr<Ui::SlideWrap<Ui::RpWidget>> SetupSharedMediaClassic(
 		st::infoSlideDuration
 	)->toggleOn(
 		tracker.atLeastOneShownValue());
-	result->entity()->add(std::move(content));
+	const auto material = Core::Telega::UseMaterial3Style() && style::MaterialDesign().grouped;
+	if (material) {
+		const auto bg = controller->wrap() == Wrap::Layer ? &st::boxBg : &st::profileBg;
+		::Settings::FinishGroupedSettingsRows(content.data(), bg);
+	}
+	const auto inset = material ? style::ConvertScale(10) : 0;
+	result->entity()->add(std::move(content), style::margins(inset, 0, inset, 0));
 
 	return result;
 }

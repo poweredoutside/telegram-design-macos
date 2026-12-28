@@ -27,11 +27,17 @@ public:
 
 	void submit() override;
 	rpl::producer<QString> nextButtonText() const override;
+	int nextButtonTop() const override;
+	int contentTop() const override;
 	rpl::producer<> nextButtonFocusRequests() const override;
 	void activate() override;
 	void setInnerFocus() override;
 
+protected:
+	void resizeEvent(QResizeEvent *e) override;
+
 private:
+	object_ptr<Ui::RoundButton> _qr;
 	rpl::event_stream<> _nextButtonFocusRequests;
 
 };

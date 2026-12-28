@@ -12,6 +12,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "api/api_credits.h"
 #include "api/api_news_feed.h"
 #include "api/api_report.h"
+#include "api/api_telega_moderation.h"
+#include "settings/sections/settings_telega.h"
 #include "api/api_statistics.h"
 #include "apiwrap.h"
 #include "base/qt/qt_key_modifiers.h"
@@ -1788,6 +1790,33 @@ BlockPart DetailsFiller::makeInfo() {
 				}
 			});
 	};
+	const auto addMark = [&] {
+		if (_topic || _sublist || !Api::TelegaModeration::Available()
+			|| _peer->session().isTestMode()) {
+			return;
+		}
+		const auto left = unigram
+			? inset + style::ConvertScale(58)
+			: material ? style::ConvertScale(14) : st::infoProfileLabeledPadding.left();
+		auto mark = object_ptr<Ui::SlideWrap<Ui::FlatLabel>>(
+			rows,
+			object_ptr<Ui::FlatLabel>(rows, QString(), st::infoLabeledOneLine),
+			style::margins(left, style::ConvertScale(6), left, 0));
+		const auto slide = mark.data();
+		const auto label = slide->entity();
+		label->setTextColorOverride(st::boxTextFgError->c);
+		slide->setDuration(st::infoSlideDuration);
+		slide->hide(anim::type::instant);
+		tracker.track(rows->add(std::move(mark)));
+		Api::TelegaModeration::Watch(
+			label,
+			Api::TelegaModeration::PeerKey(_peer->id),
+			[=](Api::TelegaModeration::Mark value) {
+				const auto text = Api::TelegaModeration::MarkText(value);
+				label->setText(text);
+				slide->toggle(!text.isEmpty(), anim::type::normal);
+			});
+	};
 	if (const auto user = _peer->asUser()) {
 		if (user->session().supportMode()) {
 			addInfoLineGeneric(
@@ -1813,6 +1842,7 @@ BlockPart DetailsFiller::makeInfo() {
 		if (selfCard) {
 			addAbout();
 		}
+		addMark();
 		const auto phoneLine = addInfoOneLine(
 			tr::lng_info_mobile_label(),
 			VisiblePhoneValue(user, PhoneOrHiddenValue(user)),
@@ -1923,7 +1953,43 @@ BlockPart DetailsFiller::makeInfo() {
 				}, label->lifetime());
 			}
 		}
-		if (selfCard || material) {
+		if (material && user->isSelf()) {
+			const auto dc = rpl::combine(
+				Core::Telega::DisplayValue(Core::Telega::DisplayOption::ProfilePhotoDc),
+				user->session().changes().peerFlagsValue(
+					user, Data::PeerUpdate::Flag::Photo)
+			) | rpl::map([=](bool shown, auto) {
+				const auto location = user->userpicLocation();
+				const auto storage = std::get_if<StorageFileLocation>(&location.file().data);
+				return (shown && storage && storage->dcId())
+					? u"DC"_q + QString::number(int(storage->dcId()))
+					: QString();
+			});
+			auto id = rpl::single(ShowPeerIdBelowAbout.value()) | rpl::then(
+				ShowPeerIdBelowAbout.changes() | rpl::map([] {
+					return ShowPeerIdBelowAbout.value();
+				})) | rpl::map([=](bool shown) {
+					return shown
+						? TextWithEntities{ .text = QString::number(
+							user->id.value & PeerId::kChatTypeMask) }
+						: TextWithEntities();
+				});
+			const auto line = addInfoOneLine(
+				std::move(dc), std::move(id), QString());
+			line.text->setSelectable(true);
+			if (user->registrationMonth() && user->registrationYear()) {
+				const auto calendar = Ui::CreateChild<Ui::IconButton>(
+					line.text->parentWidget(), st::infoProfileLabeledButtonQr);
+				calendar->setIconOverride(&st::menuIconSchedule, &st::menuIconSchedule);
+				const auto date = langMonthOfYearFull(
+					user->registrationMonth(), user->registrationYear());
+				calendar->setAccessibleName(date);
+				calendar->setClickedCallback([=] {
+					controller->showToast(date);
+				});
+				fitLabelToButton(calendar, line.text, rightSkip);
+			}
+		} else if (selfCard || material) {
 			const auto extra = addInfoLineGeneric(
 				rpl::single(TextWithEntities()),
 				AboutWithAdvancedValue(user, false),
@@ -1950,8 +2016,8 @@ BlockPart DetailsFiller::makeInfo() {
 			&st::menuIconSchedule);
 
 		if (!user->isBot()) {
-			tracker.track(result->add(
-				CreateBirthday(result, controller, user, unigram),
+			tracker.track(rows->add(
+				CreateBirthday(rows, controller, user, unigram),
 				cardMargins,
 				style::al_justify));
 			tracker.track(result->add(
@@ -1981,6 +2047,7 @@ BlockPart DetailsFiller::makeInfo() {
 			).text->setLinksTrusted();
 		}
 	} else {
+		addMark();
 		const auto topicRootId = _topic ? _topic->rootId() : 0;
 		const auto addToLink = topicRootId
 			? ('/' + QString::number(topicRootId.bare))
@@ -3510,6 +3577,16 @@ void ActionsFiller::fillUserActions(not_null<UserData*> user) {
 	startBlock();
 	if (user->isBot()) {
 		addInviteToGroupAction(user);
+	}
+	if (::Settings::CanFileTelegaComplaint(user)) {
+		const auto controller = _controller->parentController();
+		AddActionButton(
+			_wrap,
+			rpl::single(::Settings::TelegaComplaintLabel()),
+			rpl::single(true),
+			[=] { ::Settings::ShowTelegaComplaint(controller, user); },
+			&st::infoIconReport,
+			st::infoBlockButton);
 	}
 	addShareContactAction(user);
 	if (!user->isSelf()) {

@@ -301,6 +301,9 @@ struct ChatPaintContext {
 	};
 	SkipDrawingParts skipDrawingParts = SkipDrawingParts::None;
 
+	bool snapshot = false;
+	bool snapshotHideTime = false;
+	bool snapshotHideNames = false;
 	bool skipSelectionCheck = false;
 	bool outbg = false;
 	bool paused = false;

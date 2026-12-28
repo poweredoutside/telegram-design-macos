@@ -34,16 +34,17 @@ bool App::nativeEventFilter(
 }
 
 void App::checkForEmptyLoopNestingLevel() {
-	// _loopNestingLevel == _eventNestingLevel means that we had a
-	// native event in a nesting loop that didn't get a notify() call
-	// after. That means we already have exited the nesting loop and
-	// there must not be any postponed calls with that nesting level.
-	if (_loopNestingLevel == _eventNestingLevel) {
-		Assert(_postponedCalls.empty()
-			|| _postponedCalls.back().loopNestingLevel < _loopNestingLevel);
+	if (_loopNestingLevel != 0 && _loopNestingLevel == _eventNestingLevel) {
 		Assert(!_previousLoopNestingLevels.empty());
-
-		_loopNestingLevel = _previousLoopNestingLevels.back();
+		const auto previous = _previousLoopNestingLevels.back();
+		// A native event can queue work before its nested loop exits without notify().
+		for (auto i = _postponedCalls.rbegin(); i != _postponedCalls.rend(); ++i) {
+			if (i->loopNestingLevel != _loopNestingLevel) {
+				break;
+			}
+			i->loopNestingLevel = previous;
+		}
+		_loopNestingLevel = previous;
 		_previousLoopNestingLevels.pop_back();
 	}
 }
@@ -52,6 +53,10 @@ void App::postponeCall(FnMut<void()> &&callable) {
 	Expects(callable != nullptr);
 	Expects(_eventNestingLevel >= _loopNestingLevel);
 
+	if (_eventNestingLevel == 0) {
+		InvokeQueued(this, std::move(callable));
+		return;
+	}
 	checkForEmptyLoopNestingLevel();
 	_postponedCalls.push_back({
 		_loopNestingLevel,

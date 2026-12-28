@@ -60,6 +60,8 @@ private:
 	base::Timer _powerBroadcastTimer;
 	winrt::com_ptr<ITaskbarList3> _taskbarList;
 	winrt::com_ptr<ICustomDestinationList> _jumpList;
+	bool _ghostMode = false;
+	rpl::lifetime _jumpListLifetime;
 	std::unique_ptr<TaskbarButtons> _taskbarButtons;
 
 };

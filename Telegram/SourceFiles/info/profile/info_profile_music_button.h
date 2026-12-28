@@ -33,7 +33,7 @@ struct MusicButtonData {
 
 class MusicButton final : public Ui::AbstractButton {
 public:
-	explicit MusicButton(QWidget *parent);
+	MusicButton(QWidget *parent, bool material);
 	~MusicButton();
 
 	void updateData(MusicButtonData data);
@@ -63,6 +63,7 @@ private:
 	QImage _cache;
 	QImage _cover;
 
+	const bool _material;
 	const QString _noteSymbol;
 	float64 _opacity = 0.;
 	const int _noteWidth;

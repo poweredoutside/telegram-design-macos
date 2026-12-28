@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/history_inner_widget.h"
 
+#include "api/api_telega_badges.h"
 #include "api/api_attached_stickers.h"
 #include "api/api_polls.h"
 #include "api/api_stickers_creator.h"
@@ -88,12 +89,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/history_inner_widget_accessibility.h"
 #include "history/history_item_components.h"
 #include "history/history_item_helpers.h"
+#include "data/data_message_archive.h"
 #include "history/history_item_text.h"
 #include "history/history_widget.h"
 #include "info/statistics/info_statistics_widget.h"
 #include "info/info_memento.h"
 #include "iv/editor/iv_editor_session.h"
 #include "iv/iv_rich_message_html_export.h"
+#include "lang/lang_instance.h"
 #include "lang/lang_keys.h"
 #include "main/main_app_config.h"
 #include "main/main_session.h"
@@ -106,6 +109,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "menu/menu_sponsored.h"
 #include "menu/menu_timecode_action.h"
 #include "payments/payments_reaction_process.h"
+#include "settings/settings_common.h"
 #include "tgw/tgw_log_box.h"
 #include "tgw/tgw_scroll.h"
 #include "tgw/tgw_selection.h"
@@ -113,18 +117,22 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/accessible/ui_accessible_item.h"
 #include "ui/boxes/edit_factcheck_box.h"
 #include "ui/boxes/report_box_graphics.h"
+#include "ui/chat/chat_style.h"
 #include "ui/controls/delete_message_context_action.h"
 #include "ui/controls/swipe_handler.h"
 #include "ui/controls/who_reacted_context_action.h"
 #include "ui/effects/message_sending_animation_controller.h"
 #include "ui/effects/path_shift_gradient.h"
 #include "ui/effects/reaction_fly_animation.h"
+#include "ui/layers/generic_box.h"
 #include "ui/text/text_isolated_emoji.h"
 #include "ui/text/text_utilities.h"
 #include "ui/widgets/menu/menu_add_action_callback_factory.h"
 #include "ui/widgets/menu/menu_multiline_action.h"
 #include "ui/widgets/elastic_scroll.h"
+#include "ui/widgets/labels.h"
 #include "ui/widgets/popup_menu.h"
+#include "ui/widgets/scroll_area.h"
 #include "ui/delayed_activation.h"
 #include "ui/inactive_press.h"
 #include "ui/painter.h"
@@ -132,12 +140,15 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/rect.h"
 #include "ui/screen_reader_mode.h"
 #include "ui/ui_utility.h"
+#include "ui/userpic_view.h"
 #include "window/notifications_manager.h"
+#include "window/themes/window_themes_embedded.h"
 #include "window/window_controller.h"
 #include "window/window_peer_menu.h"
 #include "window/window_session_controller.h"
 
 #include "styles/style_chat.h"
+#include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
 
 #include <QtGui/QClipboard>
@@ -419,6 +430,7 @@ HistoryInner::HistoryInner(
 , _scrollDateCheck([this] { scrollDateCheck(); })
 , _scrollDateHideTimer([this] { scrollDateHideByTimer(); }) {
 	hide();
+	Api::TelegaBadges::Changes() | rpl::on_next([=] { update(); }, lifetime());
 	_history->delegateMixin()->setCurrent(this);
 	if (_migrated) {
 		_migrated->delegateMixin()->setCurrent(this);
@@ -564,7 +576,8 @@ HistoryInner::HistoryInner(
 
 	controller->adaptive().chatWideValue(
 	) | rpl::on_next([=](bool wide) {
-		_isChatWide = wide && !Core::Telega::UseWindows11Style();
+		_isChatWide = Core::Telega::UseMaterial3Style()
+			|| (wide && !Core::Telega::UseWindows11Style());
 		if (_overlayHost) {
 			_overlayHost->hide();
 		}
@@ -2889,6 +2902,9 @@ HistoryView::SelectedQuote HistoryInner::selectedQuote(
 }
 
 void HistoryInner::contextMenuEvent(QContextMenuEvent *e) {
+	if (showArchivedMessageMenu(e)) {
+		return;
+	}
 	if (e->reason() == QContextMenuEvent::Mouse) {
 		mouseActionUpdate(e->globalPos());
 	}
@@ -2921,7 +2937,62 @@ void HistoryInner::contextMenuEvent(QContextMenuEvent *e) {
 	_widgetSelection->watch(_menu.get());
 }
 
+bool HistoryInner::showArchivedMessageMenu(QContextMenuEvent *e) {
+	auto item = _accessibilityFocusedItem;
+	if (e->reason() != QContextMenuEvent::Keyboard) {
+		const auto point = mapFromGlobal(e->globalPos());
+		if (!rect().contains(point) || hasPendingResizedItems()) {
+			return false;
+		}
+		adjustCurrent(point.y());
+		if (!_curHistory || _curHistory->isEmpty()) {
+			return false;
+		}
+		const auto view = _curHistory->blocks[_curBlock]->messages[_curItem].get();
+		const auto local = mapPointToItem(point, view);
+		if (local.y() < 0 || local.y() >= view->height()) {
+			return false;
+		}
+		item = view->data();
+	}
+	if (!item || !session().data().messageArchive().isDeleted(item->fullId())) {
+		return false;
+	}
+	e->accept();
+	_rightClickQuickAction.cancel();
+	if (_controller->showFrozenError()) {
+		return true;
+	}
+	const auto id = item->fullId();
+	auto toggle = Fn<void()>();
+	if (!_chooseForReportReason && !hasSelectRestriction()) {
+		toggle = [=] {
+			const auto current = session().data().message(id);
+			if (!current || !viewByItem(current) || _chooseForReportReason
+				|| hasSelectRestriction()) {
+				return;
+			}
+			clearTextSelection();
+			changeSelection(&_selected, current, SelectAction::Invert);
+			_accessibilitySelectionAnchor = nullptr;
+			repaintItem(current);
+			_widget->updateTopBarSelection();
+		};
+	}
+	_whoReactedMenuLifetime.destroy();
+	_menu = base::make_unique_q<Ui::PopupMenu>(
+		this, HistoryView::MessageContextMenuStyle());
+	HistoryView::AddArchivedMessageActions(
+		_menu.get(), _controller, item, !hasCopyRestriction(item),
+		_selected.contains(item), std::move(toggle));
+	_menu->popup(e->globalPos());
+	return true;
+}
+
 void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
+	if (showArchivedMessageMenu(e)) {
+		return;
+	}
 	if (e->reason() == QContextMenuEvent::Mouse) {
 		mouseActionUpdate(e->globalPos());
 	} else if (e->reason() == QContextMenuEvent::Keyboard) {
@@ -2942,8 +3013,8 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 			session().data().reactions().favoriteId())) {
 		return;
 	} else if (link && link->property(kFastShareProperty).value<bool>()) {
-		if (const auto item = _dragStateItem) {
-			const auto view = viewByItem(item);
+		if (const auto view = viewByItem(_dragStateItem)) {
+			const auto item = view->data();
 			const auto rightSize = view->rightActionSize().value_or(QSize());
 			const auto parameters = view->reactionButtonParameters({}, {});
 			const auto reactionsSkip = view->embedReactionsInBubble()
@@ -4180,6 +4251,347 @@ bool HistoryInner::showCopyRestrictionForSelected() {
 		? _selectedTextItem
 		: _widgetSelection->item();
 	return textItem && showCopyRestriction(textItem);
+}
+
+enum class SnapshotTheme {
+	Default,
+	Light,
+	Dark,
+};
+
+struct HistoryInner::SnapshotOptions {
+	SnapshotTheme theme = SnapshotTheme::Default;
+	bool background = true;
+	bool date = true;
+	bool hideNames = false;
+	bool blurAvatars = false;
+};
+
+void HistoryInner::showSelectedSnapshot() {
+	struct SnapshotBoxState {
+		SnapshotOptions options;
+		QImage image;
+		rpl::variable<QString> themeName;
+	};
+
+	if (_selected.empty() || showCopyRestrictionForSelected()) {
+		return;
+	}
+	auto ids = MessageIdsList();
+	ids.reserve(_selected.size());
+	for (const auto item : _selected) {
+		ids.push_back(item->fullId());
+	}
+	const auto russian = Lang::GetInstance().id().startsWith(u"ru"_q);
+	const auto phrase = [=](QString ru, QString en) {
+		return russian ? ru : en;
+	};
+	const auto title = phrase(u"Снимок"_q, u"Snapshot"_q);
+	const auto unavailable = phrase(
+		u"Не удалось создать снимок выбранных сообщений."_q,
+		u"Could not capture the selected messages."_q);
+	const auto weak = QPointer<HistoryInner>(this);
+	_controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setTitle(rpl::single(title));
+		box->setWidth(style::ConvertScale(644));
+		const auto state = box->lifetime().make_state<SnapshotBoxState>();
+		const auto render = [=] {
+			return weak ? weak->renderSnapshot(ids, state->options) : QImage();
+		};
+		const auto heading = [&](QString label) {
+			box->addRow(object_ptr<Ui::FlatLabel>(
+				box.get(), rpl::single(std::move(label)), st::boxLabel));
+			box->addSkip(style::ConvertScale(8));
+		};
+		heading(phrase(u"Предпросмотр"_q, u"Preview"_q));
+		const auto previewContainer = box->addRow(object_ptr<Ui::RpWidget>(box.get()));
+		const auto scroll = Ui::CreateChild<Ui::ScrollArea>(
+			previewContainer, st::boxScroll);
+		const auto preview = scroll->setOwnedWidget(
+			object_ptr<Ui::RpWidget>(scroll));
+		const auto imageRect = [=] {
+			const auto inset = style::ConvertScale(8);
+			const auto size = state->image.deviceIndependentSize();
+			const auto available = std::max(preview->width() - 2 * inset, 1);
+			const auto scale = size.width() > available
+				? available / size.width()
+				: 1.;
+			const auto scaled = size * scale;
+			return QRectF((preview->width() - scaled.width()) / 2,
+				inset, scaled.width(), scaled.height());
+		};
+		const auto relayout = [=] {
+			const auto width = previewContainer->width();
+			preview->resize(width, preview->height());
+			preview->resize(width, std::max(
+				int(std::ceil(imageRect().bottom())) + style::ConvertScale(8),
+				style::ConvertScale(76)));
+			const auto height = std::min(
+				preview->height(), style::ConvertScale(235));
+			scroll->resize(width, height);
+			previewContainer->resize(width, height);
+			preview->update();
+		};
+		previewContainer->widthValue() | rpl::on_next([=] {
+			relayout();
+		}, previewContainer->lifetime());
+		preview->paintRequest() | rpl::on_next([=] {
+			auto p = Painter(preview.get());
+			p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+			p.setPen(Qt::NoPen);
+			p.setBrush(st::windowBgOver->c);
+			const auto radius = style::ConvertScale(9);
+			p.drawRoundedRect(preview->rect(), radius, radius);
+			if (state->image.isNull()) {
+				p.setPen(st::windowSubTextFg);
+				p.setFont(st::normalFont);
+				p.drawText(preview->rect(), Qt::AlignCenter, unavailable);
+			} else {
+				p.drawImage(imageRect(), state->image);
+			}
+		}, preview->lifetime());
+
+		box->addSkip(style::ConvertScale(20));
+		heading(phrase(u"Параметры"_q, u"Options"_q));
+		const auto refresh = [=] {
+			state->image = render();
+			relayout();
+		};
+		const auto layout = box->addRow(object_ptr<Ui::VerticalLayout>(box.get()));
+		const auto themes = std::array{
+			phrase(u"По умолчанию"_q, u"Default"_q),
+			phrase(u"Светлая"_q, u"Light"_q),
+			phrase(u"Тёмная"_q, u"Dark"_q),
+		};
+		state->themeName = themes.front();
+		const auto theme = Settings::AddButtonWithLabel(
+			layout,
+			rpl::single(phrase(u"Тема"_q, u"Theme"_q)),
+			state->themeName.value(),
+			st::defaultSettingsButton);
+		theme->setCardSurface(style::ConvertScale(10), 0);
+		theme->setClickedCallback([=] {
+			const auto menu = Ui::CreateChild<Ui::PopupMenu>(
+				theme.get(), st::popupMenuWithIcons);
+			for (auto i = 0; i != int(themes.size()); ++i) {
+				menu->addAction(themes[i], [=] {
+					state->options.theme = SnapshotTheme(i);
+					state->themeName = themes[i];
+					refresh();
+				});
+			}
+			menu->popup(theme->mapToGlobal(QPoint(0, theme->height())));
+		});
+		const auto addToggle = [&](QString label, bool SnapshotOptions::*option) {
+			const auto button = Settings::AddButtonWithIcon(
+				layout, rpl::single(std::move(label)), st::defaultSettingsButton);
+			button->setCardSurface(style::ConvertScale(5), 0);
+			button->toggleOn(rpl::single(state->options.*option));
+			button->toggledChanges() | rpl::on_next([=](bool enabled) {
+				state->options.*option = enabled;
+				refresh();
+			}, button->lifetime());
+		};
+		addToggle(phrase(u"Фон"_q, u"Background"_q), &SnapshotOptions::background);
+		addToggle(phrase(u"Дата и время"_q, u"Date and time"_q), &SnapshotOptions::date);
+		addToggle(phrase(u"Размытие имён"_q, u"Blur names"_q), &SnapshotOptions::hideNames);
+		addToggle(phrase(u"Размытие аватаров"_q, u"Blur avatars"_q), &SnapshotOptions::blurAvatars);
+
+		const auto show = box->uiShow();
+		box->addButton(tr::lng_settings_save(), [=] {
+			const auto image = render();
+			if (image.isNull()) {
+				show->showToast(unavailable);
+				return;
+			}
+			FileDialog::GetWritePath(
+				box.get(),
+				title,
+				u"PNG (*.png)"_q,
+				filedialogDefaultName(u"snapshot"_q, u".png"_q),
+				[=](const QString &result) {
+					if (!result.isEmpty() && !image.save(result, "PNG")) {
+						show->showToast(phrase(u"Не удалось сохранить снимок."_q,
+							u"Could not save the snapshot."_q));
+					}
+				});
+		});
+		box->addButton(tr::lng_mediaview_copy(), [=] {
+			const auto image = render();
+			if (image.isNull()) {
+				show->showToast(unavailable);
+				return;
+			}
+			QGuiApplication::clipboard()->setImage(image);
+			show->showToast(phrase(u"Снимок скопирован"_q, u"Snapshot copied"_q));
+		});
+		refresh();
+	}));
+}
+
+QImage HistoryInner::renderSnapshot(
+		const MessageIdsList &ids,
+		const SnapshotOptions &options) {
+	if (width() <= 0 || ids.empty()) {
+		return {};
+	}
+	auto views = std::vector<not_null<Element*>>();
+	auto left = width();
+	auto right = 0;
+	auto totalHeight = int64(0);
+	const auto inset = style::ConvertScale(10);
+	const auto avatar = st::msgPhotoSize;
+	const auto authorHeight = st::msgNameFont->height + inset / 2;
+	for (const auto id : ids) {
+		const auto item = session().data().message(id);
+		const auto view = item ? viewByItem(item) : nullptr;
+		if (!view || itemTop(view) < 0 || item->isService()
+			|| item->isEphemeral() || item->forbidsSaving()
+			|| hasCopyRestriction(item)) {
+			return {};
+		}
+		const auto rect = view->innerGeometry();
+		if (rect.isEmpty() || view->height() <= 0) {
+			continue;
+		}
+		left = std::min(left, rect.left());
+		right = std::max(right, rect.x() + rect.width());
+		views.push_back(view);
+		totalHeight += std::max(view->height(), avatar)
+			+ (view->displayFromName() ? 0 : authorHeight);
+	}
+	if (views.empty()) {
+		return {};
+	}
+	ranges::sort(views, {}, [=](not_null<Element*> view) {
+		return itemTop(view);
+	});
+	const auto showDates = options.date
+		&& views.front()->dateTime().date() != views.back()->dateTime().date();
+	auto date = QDate();
+	if (showDates) {
+		for (const auto view : views) {
+			const auto day = view->dateTime().date();
+			if (date != day) {
+				totalHeight += authorHeight;
+				date = day;
+			}
+		}
+		date = QDate();
+	}
+	const auto ratio = style::DevicePixelRatio();
+	const auto imageWidth = right - left + avatar + 4 * inset;
+	totalHeight += 2 * inset;
+	if (imageWidth <= 0 || totalHeight <= 0
+		|| int64(imageWidth) * totalHeight * ratio * ratio > 32000000) {
+		return {};
+	}
+	auto image = QImage(imageWidth * ratio, int(totalHeight) * ratio,
+		QImage::Format_ARGB32_Premultiplied);
+	if (image.isNull()) {
+		return {};
+	}
+	image.setDevicePixelRatio(ratio);
+	const auto type = (options.theme == SnapshotTheme::Dark)
+		? Window::Theme::EmbeddedType::Night
+		: Window::Theme::EmbeddedType::Default;
+	const auto palette = (options.theme == SnapshotTheme::Default)
+		? nullptr
+		: Window::Theme::PrepareEmbeddedPalette(type, std::nullopt);
+	const auto theme = palette
+		? std::make_unique<Ui::ChatStyle>(palette.get())
+		: nullptr;
+	const auto original = preparePaintContext({});
+	const auto colors = theme ? theme.get() : original.st.get();
+	image.fill(options.background
+		? colors->windowBgOver()->c
+		: QColor(Qt::transparent));
+	auto p = Painter(&image);
+	p.setRenderHint(QPainter::Antialiasing);
+	_pathGradient->startFrame(0, width(), std::min(st::msgMaxWidth / 2, width() / 2));
+	auto top = inset;
+	const auto offset = avatar + 2 * inset - left;
+	for (const auto view : views) {
+		const auto rect = view->innerGeometry();
+		const auto day = view->dateTime().date();
+		if (showDates && date != day) {
+			p.setPen(colors->windowSubTextFg());
+			p.setFont(st::msgDateFont);
+			p.drawText(QRect(0, top, imageWidth, authorHeight),
+				Qt::AlignCenter, day.toString(Qt::ISODate));
+			top += authorHeight;
+			date = day;
+		}
+		const auto shownFrom = view->displayFrom();
+		const auto hidden = shownFrom
+			? nullptr
+			: view->data()->displayHiddenSenderInfo();
+		const auto from = shownFrom ? shownFrom : view->data()->from().get();
+		const auto headerHeight = view->displayFromName() ? 0 : authorHeight;
+		const auto avatarRect = QRect(rect.x() + offset - avatar - inset,
+			top + headerHeight + std::max(view->height(), avatar) - avatar,
+			avatar, avatar);
+		const auto paintAvatar = [&](Painter &p, QPoint at) {
+			if (hidden) {
+				hidden->emptyUserpic.paintAvatar(p, at.x(), at.y(),
+					2 * at.x() + avatar, avatar);
+			} else {
+				auto userpic = Ui::PeerUserpicView();
+				from->paintUserpic(p, userpic, at.x(), at.y(), avatar, true);
+			}
+		};
+		if (options.blurAvatars) {
+			auto small = QImage(QSize(3, 3), QImage::Format_ARGB32_Premultiplied);
+			small.fill(Qt::transparent);
+			{
+				auto blurPainter = Painter(&small);
+				blurPainter.scale(3. / avatar, 3. / avatar);
+				paintAvatar(blurPainter, QPoint());
+			}
+			p.save();
+			auto clip = QPainterPath();
+			clip.addEllipse(avatarRect);
+			p.setClipPath(clip);
+			p.setRenderHint(QPainter::SmoothPixmapTransform);
+			p.drawImage(avatarRect, small);
+			p.restore();
+		} else {
+			paintAvatar(p, avatarRect.topLeft());
+		}
+		if (!view->displayFromName()) {
+			const auto header = QRect(rect.x() + offset, top,
+				rect.width(), authorHeight);
+			if (options.hideNames) {
+				p.setPen(Qt::NoPen);
+				p.setBrush(colors->windowSubTextFg()->c);
+				const auto bar = header.adjusted(0, inset / 2, -header.width() / 3, -inset / 2);
+				p.drawRoundedRect(bar, inset / 3, inset / 3);
+			} else {
+				p.setPen(colors->windowFg());
+				p.setFont(st::msgNameFont);
+				p.drawText(header, Qt::AlignLeft | Qt::AlignVCenter,
+					p.fontMetrics().elidedText(hidden ? hidden->name : from->name(),
+						Qt::ElideRight, header.width()));
+			}
+			top += authorHeight;
+		}
+		auto context = preparePaintContext(
+			QRect(0, 0, width(), view->height()));
+		context.st = colors;
+		context.bubblesPattern = nullptr;
+		context.snapshot = true;
+		context.snapshotHideTime = !options.date;
+		context.snapshotHideNames = options.hideNames;
+		context.paused = true;
+		context.highlightPathCache = &_highlightPathCache;
+		p.save();
+		p.translate(offset, top);
+		view->draw(p, context);
+		p.restore();
+		top += std::max(view->height(), avatar);
+	}
+	p.end();
+	return image;
 }
 
 void HistoryInner::copySelectedText(bool withImageText) {
@@ -5486,6 +5898,10 @@ auto HistoryInner::getSelectionState() const
 		if (item->allowsForward()) {
 			++result.canForwardCount;
 		}
+		if (!item->isService() && !item->isEphemeral()
+			&& !item->forbidsSaving() && !hasCopyRestriction(item)) {
+			++result.canSnapshotCount;
+		}
 	}
 	result.textSelected = (hasSelectedText()
 			&& !_selectedTextSelection.empty())
@@ -5526,8 +5942,9 @@ MessageIdsList HistoryInner::getSelectedItems(bool forDeletion) const {
 		_selected.begin(),
 		_selected.end()
 	) | views::filter([=](const auto &item) {
-		return item->isRegular()
-			&& (!item->isService() || (forDeletion && item->canBeSelected()));
+		return (item->isRegular()
+			&& (!item->isService() || (forDeletion && item->canBeSelected())))
+			|| (forDeletion && session().data().messageArchive().isDeleted(item->fullId()));
 	}) | views::transform([](const auto &item) {
 		return item->fullId();
 	}) | to_vector;
@@ -6233,7 +6650,8 @@ bool HistoryInner::goodForSelection(
 		not_null<SelectedItems*> toItems,
 		not_null<HistoryItem*> item,
 		int &totalCount) const {
-	if (!item->canBeSelected()) {
+	if (!item->canBeSelected()
+		|| (_chooseForReportReason && !item->isRegular())) {
 		return false;
 	} else if (toItems->find(item) == toItems->end()) {
 		++totalCount;

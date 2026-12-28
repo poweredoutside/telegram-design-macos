@@ -71,6 +71,44 @@ namespace {
 	return result;
 }
 
+[[nodiscard]] QImage PrepareShape(Core::Telega::FallingEffect effect) {
+	using Effect = Core::Telega::FallingEffect;
+	const auto size = style::ConvertScale(18) * style::DevicePixelRatio();
+	auto image = QImage(size, size, QImage::Format_ARGB32_Premultiplied);
+	image.setDevicePixelRatio(style::DevicePixelRatio());
+	image.fill(Qt::transparent);
+	auto p = QPainter(&image);
+	p.setRenderHint(QPainter::Antialiasing);
+	p.scale(size / 18., size / 18.);
+	p.setPen(Qt::NoPen);
+	auto shape = QPainterPath();
+	if (effect == Effect::Hearts) {
+		p.setBrush(QColor(246, 93, 128));
+		shape.moveTo(9, 16);
+		shape.cubicTo(-8, 5, 5, -2, 9, 5);
+		shape.cubicTo(13, -2, 26, 5, 9, 16);
+	} else if (effect == Effect::Sakura) {
+		p.setBrush(QColor(255, 171, 200));
+		shape.moveTo(9, 16);
+		shape.cubicTo(1, 12, 1, 2, 6, 2);
+		shape.lineTo(9, 5);
+		shape.lineTo(12, 2);
+		shape.cubicTo(17, 2, 17, 12, 9, 16);
+	} else {
+		p.setBrush(QColor(224, 152, 62));
+		shape.moveTo(9, 16);
+		shape.cubicTo(0, 12, 2, 5, 14, 1);
+		shape.cubicTo(17, 9, 15, 15, 9, 16);
+	}
+	p.drawPath(shape);
+	if (effect == Effect::Leaves) {
+		p.setPen(QColor(144, 84, 37));
+		p.drawLine(8, 17, 12, 5);
+	}
+	p.end();
+	return image;
+}
+
 } // namespace
 
 Snowflakes::Snowflakes(Fn<void(const QRect &r)> updateCallback)
@@ -86,7 +124,13 @@ Snowflakes::Snowflakes(Fn<void(const QRect &r)> updateCallback)
 , _dotMargins(3., 3., 3., 3.)
 , _renderMargins(1., 1., 1., 1.)
 , _animation([=](crl::time now) {
-	if (now > _nextBirthTime && !_paused.at) {
+	if (_settings.effect != Core::Telega::FallingEffect::None) {
+		if (_lastFrame) {
+			_elapsed += std::clamp(now - _lastFrame, crl::time(0), crl::time(100))
+				* _settings.speed / 100.;
+		}
+		_lastFrame = now;
+	} else if (now > _nextBirthTime && !_paused.at) {
 		createParticle(now);
 	}
 	if (_rectToUpdate.isValid()) {
@@ -124,6 +168,34 @@ void Snowflakes::paint(QPainter &p, const QRectF &rect) {
 	auto hq = PainterHighQualityEnabler(p);
 	p.setPen(Qt::NoPen);
 	p.setBrush(_brush);
+	if (_settings.effect != Core::Telega::FallingEffect::None) {
+		const auto snow = _settings.effect == Core::Telega::FallingEffect::Snow;
+		for (const auto &particle : _particles) {
+			const auto distance = rect.height() + 40.;
+			const auto travel = particle.relativeX * distance
+				+ _elapsed * (.025 + .018 * particle.scale);
+			const auto y = rect.top() + std::fmod(travel, distance) - 20.;
+			const auto x = rect.left() + rect.width() * particle.relativeY
+				+ std::sin(travel / 80. + particle.relativeX * 6.) * 18.;
+			p.setOpacity(opacity * _settings.opacity / 100.
+				* std::min(particle.scale * .65, 1.));
+			if (snow && particle.type == Type::Dot) {
+				const auto radius = style::ConvertScaleExact(2.) * particle.scale;
+				p.drawEllipse(QPointF(x, y), radius, radius);
+			} else {
+				p.save();
+				p.translate(x, y);
+				p.rotate(travel * (snow ? .06 : .4));
+				p.scale(particle.scale, particle.scale);
+				const auto size = _sprite.deviceIndependentSize();
+				p.drawImage(QPointF(-size.width() / 2., -size.height() / 2.), _sprite);
+				p.restore();
+			}
+		}
+		p.setOpacity(opacity);
+		_rectToUpdate = rect.toAlignedRect();
+		return;
+	}
 	const auto now = timeNow();
 	for (const auto &particle : _particles) {
 		const auto progress = (now - particle.birthTime)
@@ -165,8 +237,49 @@ void Snowflakes::paint(QPainter &p, const QRectF &rect) {
 	p.setOpacity(opacity);
 }
 
+void Snowflakes::setEffect(Core::Telega::EffectSettings settings) {
+	using Effect = Core::Telega::FallingEffect;
+	if (settings.effect == Effect::None) {
+		_animation.stop();
+		_lastFrame = 0;
+		_particles.clear();
+		_settings = settings;
+		return;
+	}
+	if (settings.effect != _settings.effect) {
+		_sprite = settings.effect == Effect::Snow
+			? PrepareSnowflake(_brush)
+			: PrepareShape(settings.effect);
+		_particles.clear();
+	}
+	_settings = settings;
+	const auto count = settings.density;
+	if (int(_particles.size()) > count) {
+		_particles.resize(count);
+	}
+	while (int(_particles.size()) < count) {
+		auto random = bytes::vector(4);
+		base::RandomFill(random.data(), random.size());
+		_particles.push_back({
+			.scale = .55 + uchar(random[0]) / 255.,
+			.relativeX = uchar(random[1]) / 255.,
+			.relativeY = uchar(random[2]) / 255.,
+			.type = (uchar(random[3]) % 5) ? Type::Dot : Type::Snowflake,
+		});
+	}
+}
+
 void Snowflakes::setPaused(bool paused) {
 	paused |= anim::Disabled();
+	if (_settings.effect != Core::Telega::FallingEffect::None) {
+		if (paused) {
+			_animation.stop();
+			_lastFrame = 0;
+		} else if (!_animation.animating()) {
+			_animation.start();
+		}
+		return;
+	}
 	if (paused) {
 		_paused.diff = 0;
 		_paused.at = crl::now();

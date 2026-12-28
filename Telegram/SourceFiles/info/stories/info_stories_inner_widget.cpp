@@ -327,11 +327,12 @@ void InnerWidget::createProfileTop() {
 	const auto material = Core::Telega::UseMaterial3Style()
 		&& style::MaterialDesign().grouped;
 	const auto skip = st::infoProfileSkip;
-	Ui::AddSkip(_top, skip);
+	Ui::AddSkip(_top, material ? style::ConvertScale(4) : skip);
 	auto blocks = Ui::VerticalBlocks(_top, {
 		.skip = skip,
 		.duration = st::infoSlideDuration,
-		.separatorGap = (unigram || material) ? style::ConvertScale(14) : 0,
+		.separatorGap = material ? style::ConvertScale(10)
+			: unigram ? style::ConvertScale(14) : 0,
 	});
 	Profile::AddDetailsBlocks(
 		blocks,
@@ -690,9 +691,11 @@ base::weak_qptr<Ui::RpWidget> InnerWidget::createPinnedToTop(
 		return nullptr;
 	}
 
-	const auto ownTelegramProfile = _myProfile && Core::Telega::UseTelegramStyle();
-	if (ownTelegramProfile) {
-		_backToggles = true;
+	const auto ownProfile = _myProfile
+		&& (Core::Telega::UseTelegramStyle() || Core::Telega::UseMaterial3Style());
+	if (ownProfile) {
+		_backToggles = !(Core::Telega::UseMaterial3Style()
+			&& _isStackBottom && _controller->wrap() == Wrap::Layer);
 	}
 	const auto content = Ui::CreateChild<Profile::TopBar>(
 		parent,
@@ -709,7 +712,7 @@ base::weak_qptr<Ui::RpWidget> InnerWidget::createPinnedToTop(
 			},
 		});
 	content->backRequest() | rpl::on_next([=] {
-		if (ownTelegramProfile && _isStackBottom && _controller->wrap() == Wrap::Layer) {
+		if (ownProfile && _isStackBottom && _controller->wrap() == Wrap::Layer) {
 			_controller->parentController()->hideSpecialLayer();
 		} else {
 			_backClicks.fire({});

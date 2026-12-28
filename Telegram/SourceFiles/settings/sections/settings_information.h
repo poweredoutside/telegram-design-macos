@@ -11,6 +11,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 class UserData;
 
+namespace style {
+struct SettingsButton;
+} // namespace style
+
 namespace Ui {
 class RpWidget;
 class SettingsButton;
@@ -32,6 +36,7 @@ namespace Settings {
 [[nodiscard]] Type InformationId();
 
 struct AccountsListOptions {
+	const style::SettingsButton *buttonStyle = nullptr;
 	Fn<bool(not_null<Main::Session*>)> showAccount;
 	bool showAddAccount = true;
 };

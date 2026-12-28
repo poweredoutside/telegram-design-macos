@@ -39,7 +39,7 @@ SideBarButton::SideBarButton(
 		title,
 		kMarkupTextOptions,
 		_context);
-	setAttribute(Qt::WA_OpaquePaintEvent);
+	setAttribute(Qt::WA_OpaquePaintEvent, !style::MaterialDesign().enabled);
 
 	style::PaletteChanged(
 	) | rpl::on_next([this] {
@@ -193,9 +193,11 @@ void SideBarButton::paintEvent(QPaintEvent *e) {
 	const auto &design = style::MaterialDesign();
 	const auto progress = _activePill.value(_active ? 1. : 0.);
 	const auto &bg = _st.textBg;
-	p.fillRect(clip, (design.enabled || design.windows11)
-		? QBrush(bg->c)
-		: anim::brush(bg, _st.textBgActive, progress));
+	if (!design.enabled) {
+		p.fillRect(clip, design.windows11
+			? QBrush(bg->c)
+			: anim::brush(bg, _st.textBgActive, progress));
+	}
 
 	if (design.windows11 && (progress > 0. || isOver() || isDown())) {
 		auto hq = PainterHighQualityEnabler(p);
@@ -205,7 +207,7 @@ void SideBarButton::paintEvent(QPaintEvent *e) {
 		p.setBrush(anim::brush(bg, _st.textBgActive,
 			std::max(progress, (isOver() || isDown()) ? .6 : 0.)));
 		p.drawRoundedRect(area, inset, inset);
-	} else if (design.enabled && progress > 0.) {
+	} else if (design.enabled && design.roundedSelection) {
 		auto hq = PainterHighQualityEnabler(p);
 		const auto w = std::min(width(), style::ConvertScale(52));
 		const auto h = std::min(height(), style::ConvertScale(30));
@@ -214,8 +216,17 @@ void SideBarButton::paintEvent(QPaintEvent *e) {
 			: height() / 2;
 		const auto top = std::clamp(center - h / 2, 0, height() - h);
 		p.setPen(Qt::NoPen);
-		p.setBrush(anim::brush(bg, _st.textBgActive, progress));
-		p.drawRoundedRect(QRect((width() - w) / 2, top, w, h), h / 2., h / 2.);
+		if (isOver() || isDown()) {
+			const auto inset = style::ConvertScale(8);
+			const auto radius = style::ConvertScale(15);
+			p.setBrush(style::MaterialTone(bg->c, _st.textFgActive->c, .13));
+			p.drawRoundedRect(rect().adjusted(inset, 1, -inset, -1), radius, radius);
+		}
+		if (progress > 0.) {
+			p.setBrush(anim::brush(bg, _st.textBgActive, progress));
+			p.drawRoundedRect(
+				QRect((width() - w) / 2, top, w, h), h / 2., h / 2.);
+		}
 	}
 	RippleButton::paintRipple(p, 0, 0);
 	if (_lock.locked) {

@@ -112,7 +112,9 @@ namespace {
 		const auto s = [](int value) { return style::ConvertScale(value); };
 		result.style = st::defaultTextStyle;
 		result.textBg = st::transparent;
-		result.padding = QMargins(s(61), s(13), s(20), s(11));
+		result.padding = QMargins(s(52), s(12), s(12), s(11));
+		result.iconLeft = s(15);
+		result.toggleSkip = s(12);
 		return result;
 	}();
 	return material;
@@ -237,6 +239,7 @@ std::vector<MainMenuOption> MainMenuOptions(
 		if (Platform::IsWindows()) {
 			options.push_back({ u"streamer"_q, Settings::StreamerModeLabel() });
 		}
+		options.push_back({ u"ghost"_q, Settings::GhostModeLabel() });
 		options.push_back({ u"night"_q, tr::lng_menu_night_mode(tr::now) });
 		return options;
 	}
@@ -589,7 +592,10 @@ MainMenu::MainMenu(
 	object_ptr<Ui::PlainShadow>(_inner.get()))))
 , _menu(_inner->add(
 	object_ptr<Ui::VerticalLayout>(_inner.get()),
-	{ 0, st::mainMenuSkip, 0, 0 }))
+	{ Core::Telega::UseMaterial3Style() ? style::ConvertScale(8) : 0,
+		st::mainMenuSkip,
+		Core::Telega::UseMaterial3Style() ? style::ConvertScale(8) : 0,
+		0 }))
 , _footer(_inner->add(object_ptr<Ui::RpWidget>(_inner.get())))
 , _telegram(
 	Ui::CreateChild<Ui::FlatLabel>(_footer.get(), st::mainMenuTelegramLabel))
@@ -602,6 +608,9 @@ MainMenu::MainMenu(
 	setupAccounts();
 	setupArchive();
 	setupMenu();
+	if (Core::Telega::UseMaterial3Style() && style::MaterialDesign().roundedMenu) {
+		Settings::FinishGroupedSettingsRows(_menu, &st::mainMenuBg);
+	}
 
 	const auto shadow = Ui::CreateChild<Ui::PlainShadow>(this);
 	widthValue(
@@ -858,17 +867,28 @@ void MainMenu::toggleAccounts() {
 void MainMenu::setupAccounts() {
 	const auto inner = _accounts->entity();
 
-	inner->add(object_ptr<Ui::FixedHeightWidget>(inner, st::mainMenuSkip));
 	const auto material = Core::Telega::UseMaterial3Style();
+	const auto grouped = material && style::MaterialDesign().roundedMenu;
+	const auto gap = grouped ? style::ConvertScale(6) : st::mainMenuSkip;
+	inner->add(object_ptr<Ui::FixedHeightWidget>(inner, gap));
+	const auto inset = style::ConvertScale(8);
+	const auto rows = grouped
+		? inner->add(object_ptr<Ui::VerticalLayout>(inner),
+			style::margins(inset, 0, inset, 0))
+		: inner;
 	auto options = Settings::AccountsListOptions();
 	if (material) {
+		options.buttonStyle = &MainMenuItemStyle();
 		options.showAccount = [](not_null<Main::Session*> session) {
 			return MaterialMenuOptionShown(MaterialAccountMenuId(session));
 		};
 		options.showAddAccount = MaterialMenuOptionShown(u"add-account"_q);
 	}
-	auto events = Settings::SetupAccounts(inner, _controller, std::move(options));
-	inner->add(object_ptr<Ui::FixedHeightWidget>(inner, st::mainMenuSkip));
+	auto events = Settings::SetupAccounts(rows, _controller, std::move(options));
+	if (grouped) {
+		Settings::FinishGroupedSettingsRows(rows, &st::mainMenuBg);
+	}
+	inner->add(object_ptr<Ui::FixedHeightWidget>(inner, gap));
 
 	std::move(
 		events.closeRequests
@@ -916,7 +936,7 @@ void MainMenu::parentResized() {
 	if (RoundedMainMenu()) {
 		auto outline = QPainterPath();
 		const auto radius = style::ConvertScale(
-			Core::Telega::UseWindows11Style() ? 8 : 16);
+			Core::Telega::UseWindows11Style() ? 8 : 22);
 		outline.addRoundedRect(rect(), radius, radius);
 		setMask(QRegion(outline.toFillPolygon().toPolygon()));
 	}
@@ -969,12 +989,12 @@ void MainMenu::setupMenu() {
 				CreateButtonWithIcon(
 					_menu,
 					rpl::duplicate(text),
-					st::mainMenuButton,
+					MainMenuItemStyle(),
 					std::move(descriptor))));
 		Ui::NewBadge::AddAfterButtonText(
 			result->entity(),
 			std::move(text),
-			st::mainMenuButton,
+			MainMenuItemStyle(),
 			firstPublicReleaseDateWithBadge,
 			badgeExtraDays);
 		result->toggleOn(std::move(shown));
@@ -993,7 +1013,7 @@ void MainMenu::setupMenu() {
 		for (const auto &item : items) {
 			if (item == u"divider"_q) {
 				if (material) {
-					pendingDivider = hasAction;
+					pendingDivider = hasAction && !style::MaterialDesign().roundedMenu;
 				} else if (_menu->count()) {
 					addDivider();
 				}
@@ -1106,24 +1126,25 @@ void MainMenu::setupMenu() {
 		controller->window().showSettings();
 	});
 
-	if (telegram && items.contains(u"ghost"_q)) {
+	if (Platform::IsWindows()
+		&& (!telegram || items.contains(u"streamer"_q))
+		&& (!material || MaterialMenuOptionShown(u"streamer"_q))) {
+		const auto streamer = addAction(
+			rpl::single(StreamerModeLabel()),
+			{ material ? &st::menuIconUserHide : &st::menuIconLock }
+		)->toggleOn(Core::Telega::ProtectMainWindowValue(), true);
+		streamer->setClickedCallback([] {
+			Core::Telega::SetProtectMainWindow(!Core::Telega::StreamerModeEnabled());
+		});
+	}
+	if ((telegram && items.contains(u"ghost"_q))
+		|| (material && MaterialMenuOptionShown(u"ghost"_q))) {
 		const auto ghost = addAction(
 			rpl::single(GhostModeLabel()),
 			{ &st::menuIconStealth }
 		)->toggleOn(Core::Telega::GhostModeValue(), true);
 		ghost->setClickedCallback([=] {
 			Core::Telega::SetGhostModeEnabled(!ghost->toggled());
-		});
-	}
-	if (Platform::IsWindows()
-		&& (!telegram || items.contains(u"streamer"_q))
-		&& (!material || MaterialMenuOptionShown(u"streamer"_q))) {
-		const auto streamer = addAction(
-			rpl::single(StreamerModeLabel()),
-			{ &st::menuIconLock }
-		)->toggleOn(Core::Telega::ProtectMainWindowValue(), true);
-		streamer->setClickedCallback([] {
-			Core::Telega::SetProtectMainWindow(!Core::Telega::StreamerModeEnabled());
 		});
 	}
 	if ((telegram && !items.contains(u"night"_q))

@@ -2,6 +2,7 @@
 
 #include "api/api_gemini_chat.h"
 #include "api/api_telega_badges.h"
+#include "api/api_telega_moderation.h"
 #include "base/options.h"
 #include "base/platform/base_platform_info.h"
 #include "boxes/download_path_box.h"
@@ -12,6 +13,7 @@
 #include "core/core_telega_material.h"
 #include "core/core_telega_menu.h"
 #include "core/core_telega_preferences.h"
+#include "base/unixtime.h"
 #include "core/file_utilities.h"
 #include "core/update_checker.h"
 #include "history/view/history_view_quick_action.h"
@@ -30,6 +32,7 @@
 #include "mainwindow.h"
 #include "platform/platform_specific.h"
 #include "settings.h"
+#include "storage/storage_account.h"
 #include "settings/sections/settings_advanced.h"
 #include "settings/sections/settings_chat.h"
 #include "settings/sections/settings_folders.h"
@@ -80,6 +83,8 @@
 #include "window/window_session_controller_link_info.h"
 #include "window/window_telega_feed.h"
 
+#include "ui/widgets/popup_menu.h"
+
 #include "styles/style_chat.h"
 #include "styles/style_chat_helpers.h"
 #include "styles/style_info.h"
@@ -97,6 +102,7 @@
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
+#include <QtCore/QRegularExpression>
 #include <QtCore/QSaveFile>
 #include <QtCore/QTime>
 #include <QtCore/QTimer>
@@ -105,6 +111,7 @@
 #include <QtGui/QIcon>
 #include <QtGui/QIntValidator>
 #include <QtGui/QKeyEvent>
+#include <QtGui/QTextCursor>
 #include <QtGui/QTextLayout>
 #include <QtNetwork/QNetworkAccessManager>
 #include <QtNetwork/QNetworkReply>
@@ -116,6 +123,8 @@
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QPlainTextEdit>
+#include <QtWidgets/QPushButton>
+#include <QtWidgets/QScrollArea>
 #include <QtWidgets/QScrollBar>
 #include <QtWidgets/QVBoxLayout>
 
@@ -138,6 +147,7 @@ std::string MainSettingsHiddenKey(MainSettingsItem item) {
 		"telega.settings.hide-faq",
 		"telega.settings.hide-features",
 		"telega.settings.hide-ask-question",
+		"telega.settings.hide-ai-chat",
 	};
 	return Core::Telega::StyleThemePreference(keys[int(item)]);
 }
@@ -218,11 +228,13 @@ not_null<Button*> AddValueAction(
 		not_null<Ui::VerticalLayout*> list,
 		QString title,
 		rpl::producer<QString> value,
-		Fn<void()> click) {
+		Fn<void()> click,
+		const style::icon *icon = nullptr) {
 	const auto button = AddButtonWithLabel(list,
 		rpl::single(title),
 		std::move(value),
-		st::macSettingsPageButtonNoIcon);
+		icon ? st::macSettingsPageButton : st::macSettingsPageButtonNoIcon,
+		{ icon });
 	button->setAccessibleName(title);
 	button->setClickedCallback(std::move(click));
 	return button;
@@ -250,19 +262,26 @@ void ShowColorPicker(
 	}));
 }
 
-void ShowRadioChoice(
+void ShowRadioChoiceWithStyle(
 		not_null<Window::SessionController*> controller,
 		QString title,
 		QStringList options,
 		int current,
-		Fn<void(int)> apply) {
+		Fn<void(int)> apply,
+		bool grouped) {
 	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
 		box->setTitle(rpl::single(title));
 		const auto group = std::make_shared<Ui::RadiobuttonGroup>(current);
+		const auto rows = grouped
+			? AddGroupedSettingsRows(AddGroupedSettingsContent(box->verticalLayout())).get()
+			: box->verticalLayout().get();
 		for (auto index = 0; index != options.size(); ++index) {
-			box->addRow(object_ptr<Ui::Radiobutton>(
-				box, group, index, options[index], st::settingsSendType),
+			rows->add(object_ptr<Ui::Radiobutton>(
+				rows, group, index, options[index], st::settingsSendType),
 				st::settingsSendTypePadding);
+		}
+		if (grouped) {
+			FinishGroupedSettingsRows(rows, &st::boxBg);
 		}
 		static const auto unigramButton = [] {
 			auto result = st::defaultBoxButton;
@@ -280,6 +299,16 @@ void ShowRadioChoice(
 			callback(selected);
 		}, buttonStyle);
 	}));
+}
+
+void ShowRadioChoice(
+		not_null<Window::SessionController*> controller,
+		QString title,
+		QStringList options,
+		int current,
+		Fn<void(int)> apply) {
+	ShowRadioChoiceWithStyle(controller, std::move(title), std::move(options),
+		current, std::move(apply), false);
 }
 
 void ShowUpdateInstallChoice(
@@ -2067,14 +2096,20 @@ void AddAiKeyAction(
 		not_null<Ui::VerticalLayout*> list,
 		not_null<Window::SessionController*> controller,
 		QString title,
-		Gemini::Provider provider = Gemini::Provider::Gemini) {
-	static auto changed = rpl::event_stream<>();
-	AddValueAction(list, title, (rpl::single(rpl::empty) | rpl::then(changed.events()))
+		Gemini::Provider provider = Gemini::Provider::Gemini,
+		bool material = false) {
+	AddValueAction(list, title, (rpl::single(rpl::empty) | rpl::then(Gemini::AiChatUpdates()))
 		| rpl::map([=] {
 			return Gemini::HasKey(provider) ? u"••••••••"_q : Text(u"Не задан"_q, u"Not set"_q);
-		}), [=] {
+		}) | rpl::distinct_until_changed(), [=] {
 		controller->show(Box([=](not_null<Ui::GenericBox*> box) {
 			box->setTitle(rpl::single(title));
+			if (material && Gemini::UsesGeminiApi(provider)) {
+				box->addRow(object_ptr<Ui::FlatLabel>(box, rpl::single(Text(
+					u"Создайте ключ в Google AI Studio (aistudio.google.com/apikey) и вставьте его сюда."_q,
+					u"Create a key in Google AI Studio (aistudio.google.com/apikey) and paste it here."_q)),
+					st::boxLabel));
+			}
 			const auto row = box->addRow(object_ptr<Ui::RpWidget>(box));
 			const auto field = new Ui::PasswordInput(row, st::defaultInputField,
 				rpl::single(Text(u"Ключ %1"_q, u"%1 API key"_q)
@@ -2097,7 +2132,6 @@ void AddAiKeyAction(
 					return;
 				}
 				Gemini::SetKey(key.toUtf8(), provider);
-				changed.fire({});
 				box->closeBox();
 			};
 			QObject::connect(field, &Ui::PasswordInput::submitted, box.get(), save);
@@ -2106,12 +2140,11 @@ void AddAiKeyAction(
 			if (Gemini::HasKey(provider)) {
 				box->addLeftButton(rpl::single(Text(u"Удалить ключ"_q, u"Remove key"_q)), [=] {
 					Gemini::SetKey({}, provider);
-					changed.fire({});
 					box->closeBox();
 				});
 			}
 		}));
-	});
+	}, material ? &st::menuIconLock : nullptr);
 }
 
 void SetupTelegaTranscription(
@@ -2283,8 +2316,12 @@ public:
 					OfferSettingsRestart(controller);
 				}
 			});
+		AddDisplayOption(interfaceRows,
+			Text(u"Показывать количество символов"_q, u"Show character count"_q),
+			Core::Telega::DisplayOption::CountCharacters);
 		if (Core::Telega::UseMaterial3Style()) {
 			setupMaterialSettings(controller);
+			setupEffects(controller);
 		}
 		if (Core::Telega::UseMacOSStyle()) {
 #ifdef Q_OS_WIN
@@ -2474,6 +2511,46 @@ private:
 				SetMainSettingsItemHidden(item, hide);
 			});
 		}
+	}
+
+	void setupEffects(not_null<Window::SessionController*> controller) {
+		using namespace Core::Telega;
+		const auto rows = addGroup(Text(u"Эффекты"_q, u"Effects"_q),
+			u"снежинки сакура листья сердечки частицы snow petals leaves hearts"_q);
+		AddIndexChoice(rows, controller, Text(u"Эффект"_q, u"Effect"_q), {
+			Text(u"Выключено"_q, u"Off"_q),
+			Text(u"Снежинки"_q, u"Snowflakes"_q),
+			Text(u"Лепестки сакуры"_q, u"Cherry blossoms"_q),
+			Text(u"Листья"_q, u"Leaves"_q),
+			Text(u"Сердечки"_q, u"Hearts"_q),
+		}, [] { return int(ReadEffectSettings().effect); }, [](int index) {
+			auto settings = ReadEffectSettings();
+			settings.effect = FallingEffect(index);
+			SetEffectSettings(settings);
+		});
+		const auto addSlider = [&](QString title, int EffectSettings::*field,
+				int minimum, int maximum, int step, bool speed) {
+			auto values = QStringList();
+			for (auto value = minimum; value <= maximum; value += step) {
+				values.push_back(speed
+					? QString::number(value / 100., 'f', 2) + u"x"_q
+					: QString::number(value) + u"%"_q);
+			}
+			const auto current = (ReadEffectSettings().*field - minimum) / step;
+			AddGroupedSettingsHeader(rows, rpl::single(title))->setAccessibleName(title);
+			AddSteppedSlider(rows, title, { values.front(), values.back() },
+				values, current, [=](int index) {
+					auto settings = ReadEffectSettings();
+					settings.*field = minimum + index * step;
+					SetEffectSettings(settings);
+				});
+		};
+		addSlider(Text(u"Количество частиц"_q, u"Particle count"_q),
+			&EffectSettings::density, 25, 200, 5, false);
+		addSlider(Text(u"Непрозрачность эффектов"_q, u"Effect opacity"_q),
+			&EffectSettings::opacity, 0, 100, 1, false);
+		addSlider(Text(u"Скорость падения"_q, u"Falling speed"_q),
+			&EffectSettings::speed, 25, 200, 5, true);
 	}
 
 	void setupMaterialSettings(
@@ -2713,7 +2790,6 @@ public:
 		AddDisplayOption(chats, Text(u"Ответ с цитатой"_q, u"Reply with a quote"_q), Option::QuoteReplies);
 		AddToggle(chats, Text(u"Скрывать уведомление о копировании"_q, u"Hide the text copied notification"_q),
 			Core::Telega::HideCopyToastValue(), Core::Telega::SetHideCopyToast);
-		AddDisplayOption(chats, Text(u"Счётчик символов"_q, u"Character count"_q), Option::CountCharacters);
 		AddDisplayOption(chats, Text(u"Выделение служебных сообщений"_q,
 			u"Select deletable service messages"_q), Option::SelectServiceMessages);
 		AddDisplayOption(chats, Text(u"Участники в группах со скрытым списком"_q,
@@ -2855,122 +2931,6 @@ private:
 
 };
 
-class Translation final : public TelegaPage<Translation> {
-public:
-	Translation(QWidget *parent, not_null<Window::SessionController*> controller)
-	: TelegaPage(parent, controller)
-	, _search(CreateSectionSearchRow(this)) {
-		const auto settings = &Core::App().settings();
-		const auto content = AddGroupedSettingsContent(_list);
-		const auto inset = style::ConvertScale(8);
-		content->add(object_ptr<Ui::RpWidget>::fromRaw(_search.row), { 0, inset, 0, 0 });
-		const auto section = content->add(object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(
-			content, object_ptr<Ui::VerticalLayout>(content)));
-		[[maybe_unused]] const auto heading = AddGroupedSettingsHeader(section->entity(), rpl::single(Text(
-			u"Перевод сообщений"_q, u"Message translation"_q)));
-		const auto group = AddGroupedSettingsRows(section->entity());
-		using Row = Ui::SlideWrap<Ui::VerticalLayout>;
-		auto searchRows = std::vector<std::pair<not_null<Row*>, QStringList>>();
-		const auto addRow = [&](const QString &title, const QString &keywords) {
-			const auto row = group->add(object_ptr<Row>(
-				group, object_ptr<Ui::VerticalLayout>(group)));
-			searchRows.emplace_back(row, SearchWords(title + u' ' + keywords));
-			return row->entity();
-		};
-		const auto button = Text(u"Кнопка «Перевести» в меню сообщения"_q,
-			u"Translate button in the message menu"_q);
-		AddToggle(addRow(button, u"контекстное меню context menu"_q), button,
-			rpl::single(settings->translateButtonEnabled()), [=](bool enabled) {
-				settings->setTranslateButtonEnabled(enabled);
-				Core::App().saveSettingsDelayed();
-			});
-		const auto chats = Text(u"Перевод чатов целиком"_q, u"Translate entire chats"_q);
-		AddToggle(addRow(chats, QString()), chats,
-			settings->translateChatEnabledValue(), [=](bool enabled) {
-				settings->setTranslateChatEnabled(enabled);
-				Core::App().saveSettingsDelayed();
-			});
-		const auto service = Text(u"Сервис перевода"_q, u"Translation service"_q);
-		AddValueAction(addRow(service, u"Telega Google"_q), service,
-			Core::Telega::UseGoogleTranslationValue() | rpl::map([](bool enabled) {
-				return enabled ? u"Google"_q : u"Telega"_q;
-			}), [=] {
-				ShowRadioChoice(controller, service, { u"Telega"_q, u"Google"_q },
-					Core::Telega::UseGoogleTranslation() ? 1 : 0, [=](int selected) {
-						if (!selected) {
-							Core::Telega::SetUseGoogleTranslation(false);
-						} else if (!Core::Telega::UseGoogleTranslation()) {
-							controller->show(Ui::MakeConfirmBox({
-								.text = Text(
-									u"Разрешить отправлять в Google текст сообщений, которые вы переводите? При переводе чата отправляется текст видимых сообщений. Защищённые сообщения не отправляются. Настройка действует для всех аккаунтов на этом устройстве."_q,
-									u"Allow sending the text you translate to Google? Chat translation sends visible messages. Protected messages are excluded. This preference applies to all accounts on this device."_q),
-								.confirmed = [] { Core::Telega::SetUseGoogleTranslation(true); },
-								.confirmText = Text(u"Разрешить"_q, u"Allow"_q),
-								.title = u"Google Translate"_q,
-							}));
-						}
-					});
-			});
-		const auto language = Text(u"Язык перевода"_q, u"Translation language"_q);
-		AddValueAction(addRow(language, u"язык интерфейса app language"_q), language,
-			settings->translateToValue() | rpl::map(Ui::LanguageName), [=] {
-				controller->show(Box([=](not_null<Ui::GenericBox*> box) {
-					const auto save = [=](LanguageId id) {
-						settings->setTranslateTo(id);
-						Core::App().saveSettingsDelayed();
-					};
-					auto selected = std::vector<LanguageId>{ settings->translateTo() };
-					for (const auto id : settings->skipTranslationLanguages()) {
-						if (id != selected.front()) {
-							selected.push_back(id);
-						}
-					}
-					Ui::ChooseLanguageBox(box, rpl::single(language),
-						[=](std::vector<LanguageId> ids) { save(ids.front()); },
-						std::move(selected), false, nullptr);
-					box->addLeftButton(rpl::single(Text(u"Как в интерфейсе"_q,
-						u"Use app language"_q)), [=] {
-							save(LanguageId());
-							box->closeBox();
-						});
-				}));
-			});
-		const auto skip = Text(u"Не переводить"_q, u"Never translate"_q);
-		AddValueAction(addRow(skip, u"языки исключения excluded languages"_q), skip,
-			settings->skipTranslationLanguagesValue() | rpl::map([](const std::vector<LanguageId> &ids) {
-				return ids.empty() ? QString() : Ui::LanguageName(ids.front())
-					+ (ids.size() > 1 ? u" +%1"_q.arg(ids.size() - 1) : QString());
-			}), [=] { controller->show(Ui::EditSkipTranslationLanguages()); });
-		FinishGroupedSettingsRows(group);
-		AddGroupedSettingsFooter(section->entity(), rpl::single(Text(
-			u"В этом меню можно вручную перевести текст сообщения или подпись к медиа."_q,
-			u"Use this menu to manually translate a message or media caption."_q)));
-		const auto empty = content->add(object_ptr<Ui::SlideWrap<Ui::FlatLabel>>(
-			content, object_ptr<Ui::FlatLabel>(content,
-				rpl::single(Text(u"Ничего не найдено"_q, u"No results"_q)),
-				st::macSettingsPageHeader), style::margins(inset, inset, inset, inset)));
-		empty->hide(anim::type::instant);
-		_search.controller->queryChanges() | rpl::on_next([=](QString query) {
-			const auto words = SearchWords(query);
-			auto matched = false;
-			for (const auto &[row, terms] : searchRows) {
-				const auto visible = MatchesWords(terms, words);
-				row->toggle(visible, anim::type::instant);
-				matched = matched || visible;
-			}
-			section->toggle(matched, anim::type::instant);
-			empty->toggle(!matched, anim::type::instant);
-		}, lifetime());
-	}
-
-	rpl::producer<QString> title() override {
-		return rpl::single(Text(u"Перевод"_q, u"Translation"_q));
-	}
-
-private:
-	const SectionSearchRow _search;
-};
-
 void SetupMessageArchive(
 		not_null<Ui::VerticalLayout*> list,
 		not_null<Window::SessionController*> controller) {
@@ -2984,6 +2944,9 @@ void SetupMessageArchive(
 	};
 	addToggle(Text(u"Сохранять удалённые сообщения"_q, u"Save deleted messages"_q),
 		Option::Deleted);
+	addToggle(
+		Text(u"Не удалять одноразовые сообщения"_q, u"Keep view-once messages"_q),
+		Option::KeepOnce);
 	addToggle(Text(u"Сохранять историю изменений"_q, u"Save edit history"_q),
 		Option::Edits);
 	addToggle(Text(u"Сохранять в чатах с ботами"_q, u"Save in bot chats"_q),
@@ -3140,11 +3103,19 @@ public:
 			u"These settings apply to this client and do not make you invisible."_q));
 		SetupMessageArchive(addGroup(
 			Text(u"Сохранение сообщений"_q, u"Message retention"_q),
-			u"удалённые удаленные история изменений сохранение deleted edited retention"_q),
+			u"удалённые удаленные история изменений сохранение одноразовые deleted edited retention view-once"_q),
 			controller);
 		addGroupFooter(Text(
-			u"Сообщения, которые клиент уже получил, сохраняются на этом устройстве. История изменений доступна в меню сообщения."_q,
-			u"Messages this client has already received are saved on this device. Open a message’s menu to see its edit history."_q));
+			u"Сообщения, которые клиент уже получил, сохраняются на этом устройстве. История изменений доступна в меню сообщения. При сохранении одноразовых сообщений клиент не отправляет отметку о просмотре. Повторный просмотр возможен, пока медиа доступно."_q,
+			u"Messages this client has already received are saved on this device. Open a message’s menu to see its edit history. Keeping view-once messages skips the view receipt and allows replay while the media is available."_q));
+		const auto retention = &session->data().messageArchive();
+		AddToggle(
+			addGroup(QString(), u"открывать одноразовые сообщения view-once"_q),
+			Text(u"Открывать одноразовые сообщения"_q, u"Open view-once messages"_q),
+			retention->value(Data::ArchiveOption::OpenOnce),
+			[=](bool enabled) {
+				retention->setEnabled(Data::ArchiveOption::OpenOnce, enabled);
+			});
 		AddAction(addGroup(QString()), Text(u"Конфиденциальность и безопасность"_q, u"Privacy and security"_q), [=] {
 			showOther(PrivacySecurityId());
 		});
@@ -3162,7 +3133,7 @@ void ShowTelegaProxySettings(not_null<Window::SessionController*> controller) {
 	using Proxy = Platform::BundledTgWsProxy;
 	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
 		const auto options = Proxy::Configuration();
-		box->setTitle(rpl::single(Text(u"Параметры Tg Ws Proxy"_q, u"Tg Ws Proxy settings"_q)));
+		box->setTitle(rpl::single(Text(u"Параметры tg-ws-proxy"_q, u"tg-ws-proxy settings"_q)));
 		const auto field = [&](QString title, QString value, int limit) {
 			box->addRow(object_ptr<Ui::FlatLabel>(box, rpl::single(title),
 				st::macSettingsPageHeader));
@@ -3241,12 +3212,84 @@ void ShowTelegaProxySettings(not_null<Window::SessionController*> controller) {
 }
 #endif // Q_OS_WIN
 
-class Network final : public TelegaPage<Network> {
+class General final : public TelegaPage<General> {
 public:
-	Network(QWidget *parent, not_null<Window::SessionController*> controller)
+	General(QWidget *parent, not_null<Window::SessionController*> controller)
 	: TelegaPage(parent, controller) {
 		beginGroups();
-		const auto proxy = addGroup(QString(), u"прокси proxy tg-ws-proxy websocket cloudflare"_q);
+		const auto settings = &Core::App().settings();
+		const auto translation = addGroup(
+			Text(u"Перевод сообщений"_q, u"Message translation"_q),
+			u"перевести чаты сервис язык исключения google telega translate chats service language excluded"_q);
+		const auto button = Text(u"Кнопка «Перевести» в меню сообщения"_q,
+			u"Translate button in the message menu"_q);
+		AddToggle(translation, button,
+			rpl::single(settings->translateButtonEnabled()), [=](bool enabled) {
+				settings->setTranslateButtonEnabled(enabled);
+				Core::App().saveSettingsDelayed();
+			});
+		const auto chats = Text(u"Перевод чатов целиком"_q, u"Translate entire chats"_q);
+		AddToggle(translation, chats,
+			settings->translateChatEnabledValue(), [=](bool enabled) {
+				settings->setTranslateChatEnabled(enabled);
+				Core::App().saveSettingsDelayed();
+			});
+		const auto service = Text(u"Сервис перевода"_q, u"Translation service"_q);
+		AddValueAction(translation, service,
+			Core::Telega::UseGoogleTranslationValue() | rpl::map([](bool enabled) {
+				return enabled ? u"Google"_q : u"Telega"_q;
+			}), [=] {
+				ShowRadioChoice(controller, service, { u"Telega"_q, u"Google"_q },
+					Core::Telega::UseGoogleTranslation() ? 1 : 0, [=](int selected) {
+						if (!selected) {
+							Core::Telega::SetUseGoogleTranslation(false);
+						} else if (!Core::Telega::UseGoogleTranslation()) {
+							controller->show(Ui::MakeConfirmBox({
+								.text = Text(
+									u"Разрешить отправлять в Google текст сообщений, которые вы переводите? При переводе чата отправляется текст видимых сообщений. Защищённые сообщения не отправляются. Настройка действует для всех аккаунтов на этом устройстве."_q,
+									u"Allow sending the text you translate to Google? Chat translation sends visible messages. Protected messages are excluded. This preference applies to all accounts on this device."_q),
+								.confirmed = [] { Core::Telega::SetUseGoogleTranslation(true); },
+								.confirmText = Text(u"Разрешить"_q, u"Allow"_q),
+								.title = u"Google Translate"_q,
+							}));
+						}
+					});
+			});
+		const auto language = Text(u"Язык перевода"_q, u"Translation language"_q);
+		AddValueAction(translation, language,
+			settings->translateToValue() | rpl::map(Ui::LanguageName), [=] {
+				controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+					const auto save = [=](LanguageId id) {
+						settings->setTranslateTo(id);
+						Core::App().saveSettingsDelayed();
+					};
+					auto selected = std::vector<LanguageId>{ settings->translateTo() };
+					for (const auto id : settings->skipTranslationLanguages()) {
+						if (id != selected.front()) {
+							selected.push_back(id);
+						}
+					}
+					Ui::ChooseLanguageBox(box, rpl::single(language),
+						[=](std::vector<LanguageId> ids) { save(ids.front()); },
+						std::move(selected), false, nullptr);
+					box->addLeftButton(rpl::single(Text(u"Как в интерфейсе"_q,
+						u"Use app language"_q)), [=] {
+							save(LanguageId());
+							box->closeBox();
+						});
+				}));
+			});
+		const auto skip = Text(u"Не переводить"_q, u"Never translate"_q);
+		AddValueAction(translation, skip,
+			settings->skipTranslationLanguagesValue() | rpl::map([](const std::vector<LanguageId> &ids) {
+				return ids.empty() ? QString() : Ui::LanguageName(ids.front())
+					+ (ids.size() > 1 ? u" +%1"_q.arg(ids.size() - 1) : QString());
+			}), [=] { controller->show(Ui::EditSkipTranslationLanguages()); });
+		addGroupFooter(Text(
+			u"В этом меню можно вручную перевести текст сообщения или подпись к медиа."_q,
+			u"Use this menu to manually translate a message or media caption."_q));
+		const auto proxy = addGroup(Text(u"Сеть"_q, u"Network"_q),
+			u"прокси proxy tg-ws-proxy websocket cloudflare connection соединения"_q);
 #ifdef Q_OS_WIN
 		using Proxy = Platform::BundledTgWsProxy;
 		if (Proxy::Available()) {
@@ -3263,11 +3306,11 @@ public:
 						u"Could not start tg-ws-proxy."_q));
 				}
 			});
-			AddAction(proxy, Text(u"Параметры Tg Ws Proxy"_q, u"Tg Ws Proxy settings"_q), [=] {
+			AddAction(proxy, Text(u"Параметры tg-ws-proxy"_q, u"tg-ws-proxy settings"_q), [=] {
 				ShowTelegaProxySettings(controller);
 			});
-			addGroupFooter(Text(u"Встроенный Tg Ws Proxy запускается локально и подключается к серверам мессенджера через WebSocket."_q,
-				u"The built-in Tg Ws Proxy runs locally and connects to the messaging servers over WebSocket."_q));
+			addGroupFooter(Text(u"Встроенный tg-ws-proxy запускается локально и подключается к серверам мессенджера через WebSocket."_q,
+				u"The built-in tg-ws-proxy runs locally and connects to the messaging servers over WebSocket."_q));
 		}
 #endif // Q_OS_WIN
 		SetupConnectionType(&controller->window(), &controller->session().account(), proxy);
@@ -3298,7 +3341,7 @@ public:
 	}
 
 	rpl::producer<QString> title() override {
-		return rpl::single(Text(u"Сеть"_q, u"Network"_q));
+		return rpl::single(Text(u"Основные"_q, u"General"_q));
 	}
 
 };
@@ -3532,6 +3575,8 @@ void ShowTelegaBadgeRequest(
 	}));
 }
 
+constexpr auto kRegistryToken = "telega.admin.registry";
+
 [[nodiscard]] bool CanManageTelegaBadges(not_null<Main::Session*> session) {
 	return !session->isTestMode() && session->userId() == kTelegaBadgeOwner;
 }
@@ -3563,6 +3608,8 @@ void ShowTelegaBadgeManagement(
 			token->resize(width, height);
 		}, row->lifetime());
 		token->setMaxLength(512);
+		token->setText(QString::fromUtf8(controller->session().local()
+			.readPref<QByteArray>(kRegistryToken)));
 		token->setAccessibleName(Text(u"Токен GitHub"_q, u"GitHub token"_q));
 		box->addSkip(style::ConvertScale(8));
 		box->addRow(object_ptr<Ui::FlatLabel>(box,
@@ -3714,6 +3761,500 @@ void ShowTelegaBadgeManagement(
 	}));
 }
 
+void ShowTelegaVerificationManagement(
+		not_null<Window::SessionController*> controller) {
+	if (!CanManageTelegaBadges(&controller->session())) {
+		return;
+	}
+	using Result = Api::TelegaBadges::Result;
+	enum class Target { None, Bot, Chat };
+	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setTitle(rpl::single(Text(
+			u"Управление подтверждениями"_q, u"Manage verifications"_q)));
+		box->setWidth(style::ConvertScale(440));
+		const auto targets = std::make_shared<Ui::RadioenumGroup<Target>>(Target::None);
+		for (const auto target : { Target::Bot, Target::Chat }) {
+			box->addRow(object_ptr<Ui::Radioenum<Target>>(box, targets, target,
+				(target == Target::Bot)
+					? Text(u"Бот"_q, u"Bot"_q)
+					: Text(u"Группа или канал"_q, u"Group or channel"_q),
+				st::settingsSendType), st::settingsSendTypePadding);
+		}
+		const auto id = AddSettingsInput(
+			box, Text(u"ID чата"_q, u"Chat ID"_q), QString(), 20);
+		box->addRow(object_ptr<Ui::FlatLabel>(box, Text(
+			u"Введите ID из профиля бота, группы или канала. Поддерживаются отрицательные ID и формат Bot API."_q,
+			u"Enter the ID from the bot, group or channel profile. Negative IDs and Bot API format are supported."_q),
+			st::boxDividerLabel));
+		const auto row = box->addRow(object_ptr<Ui::RpWidget>(box));
+		const auto token = new Ui::PasswordInput(row, st::defaultInputField,
+			rpl::single(Text(u"Токен GitHub"_q, u"GitHub token"_q)));
+		const auto height = token->sizeHint().height();
+		row->resize(row->width(), height);
+		row->widthValue() | rpl::on_next([=](int width) {
+			token->resize(width, height);
+		}, row->lifetime());
+		token->setMaxLength(512);
+		token->setText(QString::fromUtf8(controller->session().local()
+			.readPref<QByteArray>(kRegistryToken)));
+		const auto status = box->addRow(object_ptr<Ui::FlatLabel>(
+			box, QString(), st::boxDividerLabel));
+		const auto busy = box->lifetime().make_state<bool>(false);
+		const auto change = [=](bool verified) {
+			if (*busy || !CanManageTelegaBadges(&controller->session())) {
+				return;
+			}
+			const auto target = targets->current();
+			const auto entered = id->getLastText().trimmed().toLongLong();
+			const auto peerId = Api::TelegaBadges::VerificationId(
+				entered, target == Target::Chat);
+			const auto access = token->text().trimmed().toUtf8();
+			if (target == Target::None || !peerId || access.isEmpty()) {
+				status->setText(Text(
+					u"Выберите тип получателя и проверьте ID и токен GitHub."_q,
+					u"Select the recipient type and check the ID and GitHub token."_q));
+				return;
+			}
+			if (verified && target == Target::Bot) {
+				const auto user = controller->session().data().userLoaded(UserId{ uint64(*peerId) });
+				if (!user || !user->isBot()) {
+					status->setText(Text(
+						u"Откройте чат с ботом и проверьте его ID."_q,
+						u"Open the chat with the bot and check its ID."_q));
+					return;
+				}
+			}
+			const auto action = verified
+				? Text(u"Подтвердить"_q, u"Verify"_q)
+				: Text(u"Отозвать подтверждение"_q, u"Revoke verification"_q);
+			controller->show(Ui::MakeConfirmBox({
+				.text = u"ID %1\n\n"_q.arg(*peerId) + Text(
+					u"ID чата и подтверждение будут видны публично."_q,
+					u"The chat ID and verification will be visible publicly."_q),
+				.confirmed = [=, weak = QPointer<Ui::GenericBox>(box.get())] {
+					if (!weak || *busy || !CanManageTelegaBadges(&controller->session())) {
+						return;
+					}
+					*busy = true;
+					token->clear();
+					status->setText(Text(u"Сохранение…"_q, u"Saving…"_q));
+					Api::TelegaBadges::SetVerification(
+						not_null<QObject*>(weak.data()), *peerId, verified, access,
+						[=](Result result) {
+							*busy = false;
+							if (result == Result::Saved || result == Result::Unchanged) {
+								weak->closeBox();
+								controller->showToast(Text(
+									u"Подтверждение обновлено"_q, u"Verification updated"_q));
+							} else {
+								status->setText((result == Result::Conflict)
+									? Text(u"Реестр изменился. Повторите операцию."_q,
+										u"The registry changed. Please retry."_q)
+									: Text(u"Проверьте токен и права на запись."_q,
+										u"Check the token and its write permissions."_q));
+							}
+						});
+				},
+				.confirmText = tr::lng_settings_save(tr::now),
+				.title = action,
+			}));
+		};
+		box->addButton(rpl::single(Text(u"Подтвердить"_q, u"Verify"_q)), [=] { change(true); });
+		box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
+		box->addLeftButton(rpl::single(Text(
+			u"Отозвать подтверждение"_q, u"Revoke verification"_q)), [=] { change(false); });
+	}));
+}
+
+namespace Moderation = Api::TelegaModeration;
+
+constexpr auto kModerationToken = "telega.admin.moderation";
+
+QString ModerationError(int status) {
+	if (status > 0) {
+		return Text(u"Не удалось выполнить операцию (HTTP %1)."_q,
+			u"Could not complete the operation (HTTP %1)."_q).arg(status);
+	}
+	switch (-status) {
+	case QNetworkReply::TimeoutError:
+	case QNetworkReply::OperationCanceledError:
+		return Text(u"Сервис не ответил вовремя. Повторите отправку."_q,
+			u"The service timed out. Please try again."_q);
+	case QNetworkReply::SslHandshakeFailedError:
+		return Text(u"Не удалось установить защищённое соединение с сервисом."_q,
+			u"Could not establish a secure connection to the service."_q);
+	case QNetworkReply::ProxyConnectionRefusedError:
+	case QNetworkReply::ProxyConnectionClosedError:
+	case QNetworkReply::ProxyNotFoundError:
+	case QNetworkReply::ProxyTimeoutError:
+	case QNetworkReply::ProxyAuthenticationRequiredError:
+		return Text(u"Не удалось подключиться через системный прокси."_q,
+			u"Could not connect through the system proxy."_q);
+	default:
+		return Text(u"Не удалось получить ответ сервиса (код %1). Повторите отправку."_q,
+			u"Could not get a response from the service (code %1). Please try again."_q)
+			.arg(-status);
+	}
+}
+
+void ShowAdminToken(
+		not_null<Window::SessionController*> controller,
+		const char *key,
+		Fn<void()> saved = nullptr) {
+	if (!CanManageTelegaBadges(&controller->session())) {
+		return;
+	}
+	const auto moderation = key == kModerationToken;
+	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setTitle(rpl::single(moderation
+			? Text(u"Токен модерации"_q, u"Moderation token"_q)
+			: Text(u"Токен реестра"_q, u"Registry token"_q)));
+		box->setWidth(style::ConvertScale(440));
+		const auto row = box->addRow(object_ptr<Ui::RpWidget>(box));
+		const auto field = new Ui::PasswordInput(row, st::defaultInputField,
+			rpl::single(Text(u"Токен GitHub"_q, u"GitHub token"_q)));
+		const auto height = field->sizeHint().height();
+		row->resize(row->width(), height);
+		row->widthValue() | rpl::on_next([=](int width) {
+			field->resize(width, height);
+		}, row->lifetime());
+		field->setMaxLength(250);
+		box->addRow(object_ptr<Ui::FlatLabel>(box, moderation
+			? Text(u"Issues: Read and write для poweredoutside/telega-complaints. Токен хранится в зашифрованных настройках аккаунта."_q,
+				u"Issues: Read and write for poweredoutside/telega-complaints. The token is stored in encrypted account preferences."_q)
+			: Text(u"Contents: Read and write для poweredoutside/telega-badges."_q,
+				u"Contents: Read and write for poweredoutside/telega-badges."_q),
+			st::boxDividerLabel));
+		box->addButton(tr::lng_settings_save(), [=] {
+			const auto token = field->text().trimmed().toUtf8();
+			if (token.isEmpty() || !CanManageTelegaBadges(&controller->session())) {
+				field->showError();
+				return;
+			}
+			controller->session().local().writePref<QByteArray>(key, token);
+			box->closeBox();
+			if (saved) {
+				saved();
+			}
+		});
+		box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
+		box->addLeftButton(rpl::single(Text(u"Забыть токен"_q, u"Forget token"_q)), [=] {
+			if (CanManageTelegaBadges(&controller->session())) {
+				controller->session().local().clearPref(key);
+				box->closeBox();
+			}
+		});
+	}));
+}
+
+void WithModerationToken(
+		not_null<Window::SessionController*> controller,
+		Fn<void(QByteArray)> callback) {
+	if (!CanManageTelegaBadges(&controller->session())) {
+		return;
+	}
+	const auto token = controller->session().local().readPref<QByteArray>(kModerationToken);
+	if (!token.isEmpty()) {
+		callback(token);
+	} else {
+		ShowAdminToken(controller, kModerationToken, [=] {
+			const auto token = controller->session().local().readPref<QByteArray>(kModerationToken);
+			if (!token.isEmpty() && CanManageTelegaBadges(&controller->session())) {
+				callback(token);
+			}
+		});
+	}
+}
+
+void ChooseModerationMark(not_null<Window::SessionController*> controller,
+		Fn<void(Moderation::Mark)> chosen) {
+	ShowRadioChoice(controller, Text(u"Управление пометками"_q, u"Manage marks"_q), {
+		Moderation::MarkText(Moderation::Mark::Scam),
+		Moderation::MarkText(Moderation::Mark::Impersonation),
+		Moderation::MarkText(Moderation::Mark::Spam),
+		Text(u"Снять пометку"_q, u"Clear mark"_q),
+	}, -1, [=](int index) {
+		if (index >= 0 && index <= int(Moderation::Mark::Clear)) {
+			chosen(Moderation::Mark(index));
+		}
+	});
+}
+
+void SaveModerationDecision(
+		not_null<Window::SessionController*> controller,
+		qint64 peer,
+		std::optional<Moderation::Mark> mark,
+		std::optional<Moderation::Report> report,
+		Fn<void()> saved) {
+	const auto action = !mark
+		? Text(u"Закрыть без пометки"_q, u"Close without a mark"_q)
+		: *mark == Moderation::Mark::Clear
+		? Text(u"Снять пометку"_q, u"Clear mark"_q)
+		: Moderation::MarkText(*mark);
+	controller->show(Ui::MakeConfirmBox({
+		.text = u"ID %1\n\n"_q.arg(peer) + (mark
+			? Text(u"Решение будет видно пользователям Telega."_q,
+				u"The decision will be visible to Telega users."_q)
+			: Text(u"Жалоба будет закрыта без изменения пометки профиля."_q,
+				u"The report will be closed without changing the profile mark."_q)),
+		.confirmed = [=] {
+			WithModerationToken(controller, [=](QByteArray token) {
+				Moderation::Decide(controller->content(), std::move(token), peer, mark, report,
+					[=](int status) {
+						controller->showToast((status == 200)
+							? Text(u"Решение модерации сохранено"_q, u"Moderation decision saved"_q)
+							: ModerationError(status));
+						if (status == 200 && saved) {
+							saved();
+						}
+					});
+			});
+		},
+		.confirmText = tr::lng_settings_save(tr::now),
+		.title = action,
+	}));
+}
+
+void ShowModerationMarks(not_null<Window::SessionController*> controller) {
+	WithModerationToken(controller, [=](QByteArray) {
+		controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+			box->setTitle(rpl::single(Text(u"Управление пометками"_q, u"Manage marks"_q)));
+			const auto id = AddSettingsInput(box, Text(u"ID профиля"_q, u"Profile ID"_q), {}, 20);
+			box->addButton(tr::lng_continue(), [=] {
+				const auto peer = Moderation::NormalizeId(id->getLastText().trimmed().toLongLong());
+				if (!peer) {
+					id->showError();
+					return;
+				}
+				box->closeBox();
+				ChooseModerationMark(controller, [=](Moderation::Mark mark) {
+					SaveModerationDecision(controller, *peer, mark, {}, nullptr);
+				});
+			});
+			box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
+		}));
+	});
+}
+
+void ShowModerationReports(not_null<Window::SessionController*> controller, int page = 1);
+
+void ShowModerationReport(
+		not_null<Window::SessionController*> controller,
+		Moderation::Report report,
+		int page) {
+	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setTitle(rpl::single(u"#%1 · %2"_q.arg(report.number).arg(report.closed
+			? Text(u"Закрыта"_q, u"Closed"_q) : Text(u"Открыта"_q, u"Open"_q))));
+		box->setWidth(style::ConvertScale(480));
+		box->setMaxHeight(style::ConvertScale(560));
+		auto body = report.body;
+		body.replace(u"\r\n"_q, u"\n"_q);
+		const auto header = body.section(u"\n\n"_q, 0, 0);
+		const auto evidence = QRegularExpression(
+			u"(?m)^Evidence: [a-zA-Z0-9-]+ ((?:photo|video)(?:,(?:photo|video)){0,9})$"_q)
+			.match(header);
+		const auto attachments = evidence.hasMatch()
+			? evidence.captured(1).split(',') : QStringList();
+		box->addRow(object_ptr<Ui::FlatLabel>(box, body.left(2400), st::boxDividerLabel));
+		for (auto index = 0; index != attachments.size(); ++index) {
+			const auto title = ((attachments[index] == u"photo"_q)
+				? Text(u"Фото %1"_q, u"Photo %1"_q)
+				: Text(u"Видео %1"_q, u"Video %1"_q)).arg(index + 1);
+			AddAction(box->verticalLayout(), title, [=] {
+				const auto weak = QPointer<Ui::GenericBox>(box.get());
+				WithModerationToken(controller, [=](QByteArray token) {
+					if (!weak) {
+						return;
+					}
+					Moderation::Evidence(weak.data(), std::move(token), report.number, index + 1,
+						[=](QString path) {
+							if (path.isEmpty() || !QDesktopServices::openUrl(QUrl::fromLocalFile(path))) {
+								controller->showToast(Text(u"Вложение недоступно."_q, u"Evidence unavailable."_q));
+							}
+						});
+				});
+			});
+		}
+		const auto reload = [=] { ShowModerationReports(controller, page); };
+		if (!report.closed) {
+			AddAction(box->verticalLayout(), Text(u"Выдать пометку и закрыть"_q,
+				u"Apply a mark and close"_q), [=] {
+				box->closeBox();
+				ChooseModerationMark(controller, [=](Moderation::Mark mark) {
+					SaveModerationDecision(controller, report.peer, mark, report, reload);
+				});
+			});
+			AddAction(box->verticalLayout(), Text(u"Закрыть без пометки"_q,
+				u"Close without a mark"_q), [=] {
+				box->closeBox();
+				SaveModerationDecision(controller, report.peer, {}, report, reload);
+			});
+		}
+		box->addButton(tr::lng_close(), [=] { box->closeBox(); });
+	}));
+}
+
+void ShowModerationReports(not_null<Window::SessionController*> controller, int page) {
+	WithModerationToken(controller, [=](QByteArray token) {
+		controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+			box->setTitle(rpl::single(Text(u"Модерация жалоб"_q, u"Review complaints"_q)));
+			box->setWidth(style::ConvertScale(480));
+			box->setMaxHeight(style::ConvertScale(560));
+			const auto status = box->addRow(object_ptr<Ui::FlatLabel>(box,
+				Text(u"Загрузка…"_q, u"Loading…"_q), st::boxDividerLabel));
+			Moderation::List(box.get(), token, page, [=](int result, Moderation::Page data) {
+				if (result != 200) {
+					status->setText(ModerationError(result));
+					return;
+				}
+				status->setText(data.reports.empty()
+					? Text(u"Жалоб на этой странице нет."_q, u"No complaints on this page."_q)
+					: Text(u"Страница %1"_q, u"Page %1"_q).arg(page));
+				for (const auto &report : data.reports) {
+					AddAction(box->verticalLayout(), u"#%1 · ID %2 · %3"_q
+						.arg(report.number).arg(report.peer).arg(report.closed
+							? Text(u"Закрыта"_q, u"Closed"_q)
+							: Text(u"Открыта"_q, u"Open"_q)),
+						[=] {
+							box->closeBox();
+							ShowModerationReport(controller, report, page);
+						});
+				}
+				if (page > 1) {
+					AddAction(box->verticalLayout(), Text(u"Предыдущая страница"_q, u"Previous page"_q), [=] {
+						box->closeBox();
+						ShowModerationReports(controller, page - 1);
+					});
+				}
+				if (data.hasNext) {
+					AddAction(box->verticalLayout(), Text(u"Следующая страница"_q, u"Next page"_q), [=] {
+						box->closeBox();
+						ShowModerationReports(controller, page + 1);
+					});
+				}
+			});
+			box->addButton(tr::lng_close(), [=] { box->closeBox(); });
+		}));
+	});
+}
+
+class TelegaAdmin final : public TelegaPage<TelegaAdmin> {
+public:
+	TelegaAdmin(QWidget *parent, not_null<Window::SessionController*> controller)
+	: TelegaPage(parent, controller) {
+		beginGroups();
+		if (CanManageTelegaBadges(&controller->session())) {
+			const auto group = addGroup(titleText());
+			AddAction(group, Text(u"Модерация жалоб"_q, u"Review complaints"_q),
+				[=] { ShowModerationReports(controller); });
+			AddAction(group, Text(u"Управление пометками"_q, u"Manage marks"_q),
+				[=] { ShowModerationMarks(controller); });
+			AddAction(group, Text(u"Управление подтверждениями"_q, u"Manage verifications"_q),
+				[=] { ShowTelegaVerificationManagement(controller); });
+			AddAction(group, Text(u"Управление бейджами"_q, u"Manage badges"_q),
+				[=] { ShowTelegaBadgeManagement(controller); });
+			AddAction(group, Text(u"Токен модерации"_q, u"Moderation token"_q),
+				[=] { ShowAdminToken(controller, kModerationToken); });
+			AddAction(group, Text(u"Токен реестра"_q, u"Registry token"_q),
+				[=] { ShowAdminToken(controller, kRegistryToken); });
+		}
+		finishGroups();
+	}
+
+	rpl::producer<QString> title() override {
+		return rpl::single(titleText());
+	}
+
+	static QString titleText() {
+		return Text(u"Админ-раздел"_q, u"Admin section"_q);
+	}
+
+};
+
+void ShowComplaintForm(not_null<Window::SessionController*> controller,
+		qint64 peer, Moderation::Reason reason) {
+	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setTitle(rpl::single(TelegaComplaintLabel()));
+		box->setWidth(style::ConvertScale(480));
+		box->addRow(object_ptr<Ui::FlatLabel>(box, Text(
+			u"ID профиля, ваш ID, причина, комментарий и выбранные файлы будут переданы модераторам Telega. Вложения хранятся до 30 дней."_q,
+			u"The profile ID, your ID, reason, comment and selected files will be sent to Telega moderators. Evidence is stored for up to 30 days."_q),
+			st::boxDividerLabel));
+		const auto comment = AddSettingsInput(box, Text(u"Комментарий"_q, u"Comment"_q), {}, 500);
+		const auto photos = box->lifetime().make_state<QStringList>();
+		const auto videos = box->lifetime().make_state<QStringList>();
+		const auto status = box->addRow(object_ptr<Ui::FlatLabel>(box, QString(), st::boxDividerLabel));
+		const auto busy = box->lifetime().make_state<bool>(false);
+		const auto update = [=] {
+			status->setText(Text(u"Фото: %1/8 · Видео: %2/2"_q, u"Photos: %1/8 · Videos: %2/2"_q)
+				.arg(photos->size()).arg(videos->size()));
+		};
+		const auto select = [=](bool photo) {
+			if (*busy) {
+				return;
+			}
+			const auto weak = QPointer<Ui::GenericBox>(box.get());
+			const auto paths = QFileDialog::getOpenFileNames(box.get(),
+				photo ? Text(u"Выбрать фото"_q, u"Select photos"_q)
+					: Text(u"Выбрать видео"_q, u"Select videos"_q), {},
+				photo ? u"Images (*.jpg *.jpeg *.png *.webp *.gif *.heif *.avif)"_q
+					: u"Video (*.mp4 *.webm *.mov *.3gp)"_q);
+			if (!weak || paths.isEmpty()) {
+				return;
+			}
+			if (paths.size() > (photo ? 8 : 2)) {
+				status->setText(Text(u"Слишком много файлов."_q, u"Too many files."_q));
+				return;
+			}
+			*(photo ? photos : videos) = paths;
+			update();
+		};
+		AddAction(box->verticalLayout(), Text(u"Приложить фото"_q, u"Attach photos"_q),
+			[=] { select(true); });
+		AddAction(box->verticalLayout(), Text(u"Приложить видео"_q, u"Attach videos"_q),
+			[=] { select(false); });
+		AddAction(box->verticalLayout(), Text(u"Очистить вложения"_q, u"Clear evidence"_q), [=] {
+			if (!*busy) {
+				photos->clear();
+				videos->clear();
+				update();
+			}
+		});
+		update();
+		box->addButton(rpl::single(Text(u"Отправить"_q, u"Send"_q)), [=] {
+			if (*busy) {
+				return;
+			}
+			if (photos->isEmpty() && videos->isEmpty()) {
+				status->setText(Text(u"Приложите хотя бы одно доказательство."_q,
+					u"Attach at least one piece of evidence."_q));
+				return;
+			}
+			*busy = true;
+			status->setText(Text(u"Отправка…"_q, u"Sending…"_q));
+			Moderation::Submit(box.get(), peer, qint64(controller->session().userId().bare),
+				reason, comment->getLastText(), *photos, *videos, [=](int code, int number) {
+					*busy = false;
+					if (code == 201 && number > 0) {
+						box->closeBox();
+						controller->showToast(Text(u"Жалоба №%1 отправлена."_q,
+							u"Complaint #%1 submitted."_q).arg(number));
+					} else {
+						status->setText(code == 413
+							? Text(u"Файлы превышают допустимый размер."_q, u"Evidence exceeds the size limit."_q)
+							: code == 415
+							? Text(u"Формат вложения не поддерживается."_q, u"Unsupported evidence format."_q)
+							: code == 429
+							? Text(u"Слишком много жалоб. Повторите позже."_q, u"Too many reports. Try again later."_q)
+							: ModerationError(code));
+					}
+				});
+		});
+		box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
+	}));
+}
+
+
 class SupportProject final : public TelegaPage<SupportProject> {
 public:
 	SupportProject(
@@ -3767,16 +4308,6 @@ public:
 		)->setClickedCallback([=] {
 			ShowTelegaBadgeRequest(controller);
 		});
-		if (CanManageTelegaBadges(&controller->session())) {
-			AddButtonWithIcon(
-				badges,
-				rpl::single(Text(u"Управление бейджами"_q, u"Manage badges"_q)),
-				st::macSettingsPageButton,
-				{ &st::menuIconEdit }
-			)->setClickedCallback([=] {
-				ShowTelegaBadgeManagement(controller);
-			});
-		}
 		const auto contacts = addGroup(
 			u"Telega Desktop"_q,
 			u"разработчик канал чат developer channel chat dev_outside telega_release telega_release_chat"_q);
@@ -3834,7 +4365,16 @@ QColor ReadAiColor(AiChatColor field) {
 	const auto saved = Core::App().settings().readPref<QByteArray>(
 		field.preference);
 	const auto color = QColor(QString::fromLatin1(saved));
-	return color.isValid() ? color : QColor::fromRgb(field.fallback);
+	if (color.isValid()) {
+		return color;
+	} else if (!Core::Telega::UseMaterial3Style()) {
+		return QColor::fromRgb(field.fallback);
+	} else if (field.preference == kAiAccent.preference) {
+		return st::windowActiveTextFg->c;
+	} else if (field.preference == kAiBackground.preference) {
+		return st::windowBg->c;
+	}
+	return style::MaterialTone(st::windowBg->c, st::windowFg->c, .075);
 }
 
 rpl::event_stream<> &AiChatColorsChanged() {
@@ -3871,149 +4411,356 @@ void SetupAiChatColors(
 	});
 }
 
+void ShowAiSettingInput(
+		not_null<Window::SessionController*> controller,
+		QString title,
+		QString initial,
+		QString hint,
+		Fn<bool(QString)> apply) {
+	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setTitle(rpl::single(title));
+		if (!hint.isEmpty()) {
+			box->addRow(object_ptr<Ui::FlatLabel>(
+				box, rpl::single(hint), st::boxLabel));
+		}
+		const auto input = box->addRow(object_ptr<Ui::InputField>(
+			box, st::defaultInputField, rpl::single(title), initial));
+		box->setFocusCallback([=] { input->setFocusFast(); });
+		const auto save = [=] {
+			if (apply(input->getLastText().trimmed())) {
+				box->closeBox();
+			} else {
+				input->showError();
+			}
+		};
+		input->submits() | rpl::on_next([=](Qt::KeyboardModifiers) {
+			save();
+		}, input->lifetime());
+		box->addButton(tr::lng_settings_save(), save);
+		box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
+	}));
+}
+
+QStringList AiChatRoleLabels() {
+	return {
+		Text(u"Ассистент"_q, u"Assistant"_q),
+		Text(u"Переводчик"_q, u"Translator"_q),
+		Text(u"Редактор"_q, u"Editor"_q),
+		Text(u"Краткий пересказ"_q, u"Summarize"_q),
+	};
+}
+
+int AiChatRoleIndex() {
+	return std::clamp(Gemini::Preference("role", 0), 0, 3);
+}
+
+QString AiChatModelLabel(Gemini::Provider provider) {
+	const auto model = Gemini::ChatModelName(provider);
+	return model.isEmpty() ? Text(u"Выбрать модель"_q, u"Choose model"_q) : model;
+}
+
+void ChooseAiChatModel(
+		not_null<Window::SessionController*> controller,
+		QPointer<QWidget> owner,
+		Gemini::Provider provider,
+		bool material,
+		Fn<void(bool)> loading = nullptr) {
+	const auto error = Gemini::ChatConnectionError(provider, false);
+	if (!error.isEmpty()) {
+		controller->showToast(error);
+		return;
+	}
+	if (loading) {
+		loading(true);
+	}
+	Gemini::FetchModels(provider, [=](QStringList options, QString error) {
+		if (!owner) {
+			return;
+		}
+		if (loading) {
+			loading(false);
+		}
+		if (Gemini::ChatProvider() != provider) {
+			return;
+		}
+		if (!error.isEmpty()) {
+			controller->showToast(error);
+		}
+		const auto title = Text(u"Модель ИИ-чата"_q, u"AI chat model"_q);
+		const auto current = Gemini::ChatModelName(provider);
+		if (!current.isEmpty() && !options.contains(current)) {
+			options.push_front(current);
+		}
+		const auto manual = int(options.size());
+		options.push_back(Text(u"Указать вручную"_q, u"Enter manually"_q));
+		const auto save = [=](QString id) {
+			return owner && Gemini::ChatProvider() == provider
+				&& !id.isEmpty() && Gemini::SetChatModelName(provider, id);
+		};
+		ShowRadioChoiceWithStyle(controller, title, options, int(options.indexOf(current)),
+			[=](int index) {
+				if (!owner || index < 0 || index >= options.size()) {
+					return;
+				}
+				if (index == manual) {
+					ShowAiSettingInput(controller, title, current, {}, save);
+				} else {
+					save(options[index]);
+				}
+			}, material);
+	});
+}
+
+void SetupAiChatSettings(
+		not_null<Ui::VerticalLayout*> layout,
+		not_null<Window::SessionController*> controller,
+		Fn<void()> rebuild,
+		bool material,
+		const style::color &background) {
+	using Provider = Gemini::Provider;
+	const auto provider = Gemini::ChatProvider();
+	const auto content = AddGroupedSettingsContent(layout);
+	const auto weak = QPointer<Ui::VerticalLayout>(content.get());
+	const auto bg = &background;
+	AddGroupedSettingsHeader(content, rpl::single(material
+		? Text(u"Основное ⓘ"_q, u"General ⓘ"_q)
+		: Text(u"Основное"_q, u"General"_q))
+	)->setToolTip(Text(u"Выберите сервис и параметры переписки."_q,
+		u"Choose the service and conversation settings."_q));
+	const auto general = AddGroupedSettingsRows(content);
+	if (material) {
+		AddButtonWithIcon(general,
+			rpl::single(Text(u"Открыть ИИ-чат"_q, u"Open AI Chat"_q)),
+			st::macSettingsPageButton, { &st::menuIconCraftTraits }
+		)->setClickedCallback([=] { ShowTelegaAiChat(controller); });
+		const auto shortcut = AddButtonWithIcon(general,
+			rpl::single(Text(u"Кнопка в основных настройках"_q, u"Button in General settings"_q)),
+			st::macSettingsPageButton, { &st::menuIconSettings });
+		shortcut->toggleOn(MainSettingsItemShownValue(MainSettingsItem::AiChat));
+		shortcut->toggledChanges() | rpl::on_next([](bool shown) {
+			SetMainSettingsItemHidden(MainSettingsItem::AiChat, !shown);
+		}, shortcut->lifetime());
+	}
+	const auto serviceTitle = Text(u"Сервис"_q, u"Service"_q);
+	const auto providers = std::array{
+		Provider::Gemini, Provider::OpenAI, Provider::Claude, Provider::OpenRouter,
+		Provider::Groq, Provider::DeepSeek, Provider::Ollama, Provider::LMStudio,
+		Provider::Custom, Provider::Google, Provider::Perplexity,
+	};
+	const auto names = QStringList{
+		Text(u"Google Gemini (встроенный)"_q, u"Google Gemini (built-in)"_q),
+		u"ChatGPT (OpenAI)"_q, u"Claude (Anthropic)"_q, u"OpenRouter"_q, u"Groq"_q,
+		u"DeepSeek"_q, Text(u"Ollama (локально)"_q, u"Ollama (local)"_q),
+		Text(u"LM Studio (локально)"_q, u"LM Studio (local)"_q),
+		Text(u"Свой адрес"_q, u"Custom address"_q), u"Gemini (Google)"_q, u"Perplexity"_q,
+	};
+	const auto selected = int(ranges::find(providers, provider) - providers.begin());
+	AddValueAction(general, serviceTitle, rpl::single(names[selected]), [=] {
+		ShowRadioChoiceWithStyle(controller, serviceTitle, names, selected, [=](int index) {
+			if (!weak || index < 0 || index >= int(providers.size())
+				|| index == selected) {
+				return;
+			}
+			if (Gemini::SetChatProvider(providers[index])) {
+				rebuild();
+			} else {
+				controller->showToast(Text(u"Дождитесь ответа или остановите его."_q,
+					u"Wait for the reply or stop generation."_q));
+			}
+		}, material);
+	}, material ? &st::menuIconTranslate : nullptr);
+	if (provider == Provider::Custom) {
+		const auto title = Text(u"Адрес API"_q, u"API address"_q);
+		const auto current = Gemini::CustomEndpoint();
+		AddValueAction(general, title, rpl::single(current.isEmpty()
+			? Text(u"Не задан"_q, u"Not set"_q)
+			: current), [=] {
+			ShowAiSettingInput(controller, title, current, Text(
+				u"Базовый адрес OpenAI-совместимого API, например https://example.com/v1."_q,
+				u"OpenAI-compatible API base URL, for example https://example.com/v1."_q),
+				[=](QString value) {
+					if (!weak || !Gemini::SetCustomEndpoint(value)) {
+						return false;
+					}
+					crl::on_main([=] {
+						if (weak) {
+							rebuild();
+						}
+					});
+					return true;
+				});
+		}, material ? &st::menuIconLink : nullptr);
+	}
+	AddAiKeyAction(general, controller, Text(u"API-ключ"_q, u"API key"_q),
+		provider, material);
+	const auto loading = general->lifetime().make_state<rpl::variable<bool>>(false);
+	const auto model = rpl::merge(
+		loading->value() | rpl::map([](bool) { return rpl::empty_value(); }),
+		Gemini::AiChatUpdates()
+	) | rpl::map([=] {
+		return loading->current()
+			? Text(u"Загрузка…"_q, u"Loading…"_q)
+			: AiChatModelLabel(provider);
+	}) | rpl::distinct_until_changed();
+	AddValueAction(general, Text(u"Модель ИИ-чата"_q, u"AI chat model"_q),
+		std::move(model), [=] {
+			if (!loading->current()) {
+				ChooseAiChatModel(controller, QPointer<QWidget>(general.get()),
+					provider, material, [=](bool value) { *loading = value; });
+			}
+		}, material ? &st::menuIconCustomize : nullptr);
+	const auto addChoice = [&](QString title, const char *pref, int current,
+			QStringList options, std::vector<int> values, const style::icon &icon) {
+		const auto i = ranges::find(values, current);
+		const auto selected = (i == values.end()) ? 0 : int(i - values.begin());
+		const auto value = general->lifetime().make_state<rpl::variable<int>>(selected);
+		AddValueAction(general, title, value->value() | rpl::map([=](int index) {
+			return options[index];
+		}), [=] {
+			ShowRadioChoiceWithStyle(controller, title, options, value->current(), [=](int index) {
+				if (weak && index >= 0 && index < options.size()) {
+					Gemini::SetPreference(pref, values[index]);
+					*value = index;
+				}
+			}, material);
+		}, material ? &icon : nullptr);
+	};
+	addChoice(Text(u"Роль"_q, u"Role"_q), "role", AiChatRoleIndex(),
+		AiChatRoleLabels(), { 0, 1, 2, 3 }, st::menuIconProfile);
+	const auto context = Gemini::ChatContextPreference();
+	auto historyLabels = QStringList{
+		Text(u"Нет"_q, u"None"_q), Text(u"Последние 10 сообщений"_q, u"Last 10 messages"_q),
+		Text(u"Последние 30 сообщений"_q, u"Last 30 messages"_q),
+		Text(u"Весь диалог"_q, u"Full conversation"_q),
+	};
+	auto historyValues = std::vector{ 0, 1, 2, 4 };
+	if (!material || context == 3) {
+		historyLabels.insert(3, Text(u"Последние 60 сообщений"_q, u"Last 60 messages"_q));
+		historyValues.insert(historyValues.begin() + 3, 3);
+	}
+	addChoice(Text(u"История"_q, u"History"_q), "context", context, historyLabels,
+		historyValues, st::menuIconRestore);
+	FinishGroupedSettingsRows(general, bg);
+	[[maybe_unused]] const auto generationHeading = AddGroupedSettingsHeader(
+		content, rpl::single(Text(u"Генерация"_q, u"Generation"_q)));
+	const auto generation = AddGroupedSettingsRows(content);
+	const auto stream = AddButtonWithIcon(generation,
+		rpl::single(Text(u"Потоковый ответ"_q, u"Stream responses"_q)),
+		material ? st::macSettingsPageButton : st::macSettingsPageButtonNoIcon,
+		{ material ? &st::menuIconEdit : nullptr });
+	stream->toggleOn(rpl::single(Gemini::Preference("streaming", 1) != 0));
+	stream->toggledChanges() | rpl::on_next([](bool enabled) {
+		Gemini::SetPreference("streaming", enabled ? 1 : 0);
+	}, stream->lifetime());
+	stream->setToolTip(Text(u"Ответ показывается по мере генерации."_q,
+		u"The response appears while it is being generated."_q));
+	FinishGroupedSettingsRows(generation, bg);
+	if (Gemini::UsesGeminiApi(provider)
+		|| (provider >= Provider::OpenRouter && provider <= Provider::Custom)) {
+		const auto temperature = Text(u"Температура"_q, u"Temperature"_q);
+		AddGroupedSettingsHeader(content, rpl::single(material
+			? temperature + u" ⓘ"_q : temperature)
+		)->setToolTip(Text(u"Низкая температура делает ответы предсказуемее."_q,
+			u"A lower temperature makes answers more predictable."_q));
+		const auto temperatureGroup = AddGroupedSettingsRows(content);
+		auto temperatures = QStringList();
+		for (auto step = 0; step <= 20; ++step) {
+			temperatures.push_back(QString::number(step / 10., 'f', 1));
+		}
+		AddSteppedSlider(temperatureGroup, temperature, { u"0.0"_q, u"2.0"_q }, temperatures,
+			std::clamp(Gemini::Preference("temperature", 10), 0, 20), [](int value) {
+				Gemini::SetPreference("temperature", value);
+			});
+		FinishGroupedSettingsRows(temperatureGroup, bg);
+		if (!material) {
+			AddGroupedSettingsFooter(content, rpl::single(Text(
+				u"Низкая температура делает ответы предсказуемее."_q,
+				u"A lower temperature makes answers more predictable."_q)));
+		}
+	}
+	AddGroupedSettingsFooter(content, rpl::single(Gemini::UsesGeminiApi(provider)
+		? Text(u"ИИ-чат работает с вашим ключом Google AI Studio. Сообщения передаются Google."_q,
+			u"AI Chat uses your Google AI Studio key. Messages are sent to Google."_q)
+		: Text(u"Сообщения и выбранный контекст передаются сервису %1."_q,
+			u"Messages and the selected context are sent to %1."_q).arg(names[selected])));
+	const auto networkHeading = AddGroupedSettingsHeader(
+		content, rpl::single(Text(u"Подключение"_q, u"Connection"_q)));
+	networkHeading->setToolTip(Text(
+		u"Локальные сервисы подключаются напрямую."_q,
+		u"Local services connect directly."_q));
+	const auto network = AddGroupedSettingsRows(content);
+	const auto connectionTitle = Text(u"Подключение"_q, u"Connection"_q);
+	const auto connections = QStringList{
+		Text(u"Системный прокси"_q, u"System proxy"_q),
+		Text(u"Прокси Telegram"_q, u"Telegram proxy"_q),
+		Text(u"Напрямую"_q, u"Direct"_q),
+	};
+	const auto connection = network->lifetime().make_state<rpl::variable<QString>>(
+		connections[std::clamp(Gemini::Preference("connection", 0), 0, 2)]);
+	AddValueAction(network, connectionTitle, connection->value(), [=] {
+		ShowRadioChoiceWithStyle(controller, connectionTitle, connections,
+			int(connections.indexOf(connection->current())), [=](int index) {
+				if (weak && index >= 0 && index < connections.size()) {
+					Gemini::SetPreference("connection", index);
+					*connection = connections[index];
+				}
+			}, material);
+	});
+	FinishGroupedSettingsRows(network, bg);
+	[[maybe_unused]] const auto colorsHeading = AddGroupedSettingsHeader(
+		content, rpl::single(Text(u"Оформление"_q, u"Appearance"_q)));
+	const auto colors = AddGroupedSettingsRows(content);
+	SetupAiChatColors(colors, controller);
+	FinishGroupedSettingsRows(colors, bg);
+}
+
+class AiChatSettings final : public Section<AiChatSettings> {
+public:
+	AiChatSettings(QWidget *parent, not_null<Window::SessionController*> controller)
+	: Section(parent, controller)
+	, _list(Ui::CreateChild<Ui::VerticalLayout>(this)) {
+		Ui::ResizeFitChild(this, _list);
+		rebuild(controller);
+	}
+
+	rpl::producer<QString> title() override {
+		return rpl::single(TelegaAiChatLabel());
+	}
+
+private:
+	bool paintOuter(not_null<QWidget*> outer, int, QRect clip) override {
+		auto painter = QPainter(outer);
+		painter.fillRect(clip, st::boxSearchBg);
+		return true;
+	}
+
+	void rebuild(not_null<Window::SessionController*> controller) {
+		_list->clear();
+		SetupAiChatSettings(_list, controller, [=, this] {
+			rebuild(controller);
+		}, true, st::boxSearchBg);
+	}
+
+	const not_null<Ui::VerticalLayout*> _list;
+
+};
+
 void ShowAiChatSettings(not_null<Window::SessionController*> controller) {
 	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
-		using Provider = Gemini::Provider;
-		const auto provider = Gemini::ChatProvider();
-		box->setTitle(rpl::single(Text(u"Настройки ИИ-чата"_q, u"AI chat settings"_q)));
-		box->setWidth(style::ConvertScale(456));
-		box->setMaxHeight(style::ConvertScale(560));
+		const auto material = Core::Telega::UseMaterial3Style();
+		box->setTitle(rpl::single(material ? TelegaAiChatLabel()
+			: Text(u"Настройки ИИ-чата"_q, u"AI chat settings"_q)));
+		box->setWidth(style::ConvertScale(material ? 720 : 456));
+		box->setMaxHeight(style::ConvertScale(material ? 650 : 560));
 		box->addTopButton(st::boxTitleClose, [=] { box->closeBox(); });
-		const auto content = AddGroupedSettingsContent(box->verticalLayout());
-		[[maybe_unused]] const auto generalHeading = AddGroupedSettingsHeader(
-			content, rpl::single(Text(u"Основное"_q, u"General"_q)));
-		const auto general = AddGroupedSettingsRows(content);
-		const auto serviceTitle = Text(u"Сервис"_q, u"Service"_q);
-		AddValueAction(general, serviceTitle,
-			rpl::single(Gemini::ProviderName(provider)), [=] {
-				const auto weak = QPointer<Ui::GenericBox>(box.get());
-				ShowRadioChoice(controller, serviceTitle, {
-					Gemini::ProviderName(Provider::Gemini),
-					Gemini::ProviderName(Provider::OpenAI),
-					Gemini::ProviderName(Provider::Claude),
-					Gemini::ProviderName(Provider::Perplexity),
-				}, int(provider), [=](int index) {
-					if (!weak || index < 0 || index > int(Provider::Perplexity)
-						|| index == int(provider)) {
-						return;
-					}
-					if (Gemini::SetChatProvider(Provider(index))) {
-						weak->closeBox();
-						ShowAiChatSettings(controller);
-					} else {
-						controller->showToast(Text(
-							u"Дождитесь ответа или остановите его."_q,
-							u"Wait for the reply or stop generation."_q));
-					}
-				});
-			});
-		AddAiKeyAction(general, controller, Text(u"API-ключ"_q, u"API key"_q), provider);
-		const auto modelTitle = Text(u"Модель ИИ-чата"_q, u"AI chat model"_q);
-		const auto model = general->lifetime().make_state<rpl::variable<QString>>(
-			Gemini::ChatModelName(provider));
-		const auto loading = general->lifetime().make_state<bool>(false);
-		AddValueAction(general, modelTitle, model->value(), [=] {
-			if (*loading) {
-				return;
-			} else if (!Gemini::HasKey(provider) && provider != Provider::Perplexity) {
-				controller->show(Ui::MakeInformBox(Text(
-					u"Сначала введите ключ %1."_q, u"Enter a %1 API key first."_q)
-					.arg(Gemini::ProviderName(provider))));
-				return;
-			}
-			*loading = true;
-			*model = Text(u"Загрузка…"_q, u"Loading…"_q);
-			const auto weak = QPointer<Ui::GenericBox>(box.get());
-			Gemini::FetchModels(provider, [=](QStringList names) {
-				if (!weak) {
-					return;
-				}
-				*loading = false;
-				const auto current = Gemini::ChatModelName(provider);
-				*model = current;
-				if (names.isEmpty()) {
-					controller->show(Ui::MakeInformBox(Text(u"Не удалось загрузить модели. Проверьте ключ и соединение."_q,
-						u"Could not load models. Check your key and connection."_q)));
-					return;
-				}
-				if (!names.contains(current)) {
-					names.push_front(current);
-				}
-				ShowRadioChoice(controller, modelTitle, names, int(names.indexOf(current)),
-					[=](int index) {
-						if (weak && index >= 0 && index < names.size()) {
-							if (Gemini::SetChatModelName(provider, names[index])) {
-								*model = Gemini::ChatModelName(provider);
-							}
-						}
-					});
-			});
-		});
-		const auto addChoice = [&](QString title, const char *pref, int initial, QStringList options) {
-			const auto index = std::clamp(Gemini::Preference(pref, initial), 0, int(options.size()) - 1);
-			const auto value = general->lifetime().make_state<rpl::variable<QString>>(options[index]);
-			const auto weak = QPointer<Ui::GenericBox>(box.get());
-			AddValueAction(general, title, value->value(), [=] {
-				ShowRadioChoice(controller, title, options, int(options.indexOf(value->current())),
-					[=](int selected) {
-						if (weak && selected >= 0 && selected < options.size()) {
-							Gemini::SetPreference(pref, selected);
-							*value = options[selected];
-						}
-					});
-			});
-		};
-		addChoice(Text(u"Роль"_q, u"Role"_q), "role", 0, {
-			Text(u"Ассистент"_q, u"Assistant"_q),
-			Text(u"Переводчик"_q, u"Translator"_q),
-			Text(u"Редактор"_q, u"Editor"_q),
-			Text(u"Краткое содержание"_q, u"Summarize"_q),
-		});
-		addChoice(Text(u"Контекст переписки"_q, u"Conversation context"_q), "context", 1, {
-			Text(u"Только новое сообщение"_q, u"New message only"_q),
-			Text(u"10 сообщений"_q, u"10 messages"_q),
-			Text(u"30 сообщений"_q, u"30 messages"_q),
-			Text(u"60 сообщений"_q, u"60 messages"_q),
-		});
-		FinishGroupedSettingsRows(general, &st::boxBg);
-		AddGroupedSettingsFooter(content, rpl::single(Text(
-			u"Выбранный сервис получает отправленные сообщения и контекст из своей истории. История каждого сервиса хранится отдельно."_q,
-			u"The selected service receives the message and context from its own history. Each service has a separate local history."_q)));
-		[[maybe_unused]] const auto generationHeading = AddGroupedSettingsHeader(
-			content, rpl::single(Text(u"Генерация"_q, u"Generation"_q)));
-		const auto generation = AddGroupedSettingsRows(content);
-		AddToggle(generation, Text(u"Потоковый ответ"_q, u"Stream responses"_q),
-			rpl::single(Gemini::Preference("streaming", 1) != 0), [](bool enabled) {
-				Gemini::SetPreference("streaming", enabled ? 1 : 0);
-			});
-		FinishGroupedSettingsRows(generation, &st::boxBg);
-		AddGroupedSettingsFooter(content, rpl::single(Text(u"Ответ показывается по мере генерации."_q,
-			u"The response appears while it is being generated."_q)));
-		if (provider == Provider::Gemini) {
-			const auto temperature = Text(u"Температура"_q, u"Temperature"_q);
-			[[maybe_unused]] const auto temperatureHeading = AddGroupedSettingsHeader(
-				content, rpl::single(temperature));
-			const auto temperatureGroup = AddGroupedSettingsRows(content);
-			auto temperatures = QStringList();
-			for (auto step = 0; step <= 20; ++step) {
-				temperatures.push_back(QString::number(step / 10., 'f', 1));
-			}
-			AddSteppedSlider(temperatureGroup, temperature, { u"0.0"_q, u"2.0"_q }, temperatures,
-				std::clamp(Gemini::Preference("temperature", 10), 0, 20), [](int value) {
-					Gemini::SetPreference("temperature", value);
-				});
-			FinishGroupedSettingsRows(temperatureGroup, &st::boxBg);
-			AddGroupedSettingsFooter(content, rpl::single(Text(
-				u"Низкая температура делает ответы более предсказуемыми, высокая — более разнообразными."_q,
-				u"A lower temperature makes answers more predictable; a higher one makes them more varied."_q)));
-		}
-		[[maybe_unused]] const auto colorsHeading = AddGroupedSettingsHeader(
-			content, rpl::single(Text(u"Оформление"_q, u"Appearance"_q)));
-		const auto colors = AddGroupedSettingsRows(content);
-		SetupAiChatColors(colors, controller);
-		FinishGroupedSettingsRows(colors, &st::boxBg);
+		SetupAiChatSettings(box->verticalLayout(), controller, [=] {
+			box->closeBox();
+			ShowAiChatSettings(controller);
+		}, material, st::boxBg);
 		box->addSkip(style::ConvertScale(14));
-		box->addButton(tr::lng_box_done(), [=] { box->closeBox(); });
+		if (!material) {
+			box->addButton(tr::lng_box_done(), [=] { box->closeBox(); });
+		}
 	}));
 }
 
@@ -4038,43 +4785,80 @@ protected:
 
 };
 
+void StyleAiPill(
+		not_null<QPushButton*> button,
+		const QColor &background,
+		const QColor &foreground,
+		int height) {
+	button->setCursor(Qt::PointingHandCursor);
+	button->setFont(st::semiboldFont->f);
+	button->setMinimumHeight(height);
+	button->setStyleSheet(u"QPushButton { background: %1; color: %2; border: 0;"
+		" border-radius: %3px; padding: 0 %4px; }"
+		"QPushButton:hover, QPushButton:focus { background: %5; }"
+		"QPushButton:disabled { color: %6; }"_q
+		.arg(background.name(), foreground.name())
+		.arg(height / 2)
+		.arg(style::ConvertScale(15))
+		.arg(style::MaterialTone(background, foreground, .12).name(),
+			st::windowSubTextFg->c.name()));
+}
+
 class GeminiPanel final : public Ui::RpWidget {
 public:
 	GeminiPanel(QWidget *parent, not_null<Window::SessionController*> controller)
 	: RpWidget(parent) {
-		const auto layout = new QVBoxLayout(this);
+		const auto material = Core::Telega::UseMaterial3Style();
 		const auto padding = style::ConvertScale(16);
+		const auto layout = new QVBoxLayout(this);
 		layout->setContentsMargins(padding, padding, padding, padding);
-		layout->setSpacing(style::ConvertScale(6));
+		layout->setSpacing(style::ConvertScale(10));
 		layout->setSizeConstraint(QLayout::SetNoConstraint);
-		const auto empty = new QLabel(Text(u"Задайте вопрос, чтобы начать разговор."_q,
-			u"Ask a question to start the conversation."_q), this);
-		empty->setAlignment(Qt::AlignCenter);
-		empty->setWordWrap(true);
-		layout->addWidget(empty, 0, Qt::AlignHCenter);
-		const auto history = new QPlainTextEdit(this);
-		history->setReadOnly(true);
-		history->setUndoRedoEnabled(false);
+
+		const auto history = new QScrollArea(this);
 		history->setFrameShape(QFrame::NoFrame);
-		history->viewport()->setAutoFillBackground(false);
+		history->setWidgetResizable(true);
+		history->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 		history->setAccessibleName(Text(u"История ИИ-чата"_q, u"AI chat history"_q));
+		history->setStyleSheet(u"QScrollArea { background: transparent; border: 0; }"_q);
+		const auto content = new QWidget(history);
+		content->setAutoFillBackground(false);
+		const auto contentLayout = new QHBoxLayout(content);
+		contentLayout->setContentsMargins(0, 0, style::ConvertScale(4), 0);
+		contentLayout->addStretch(1);
+		const auto column = new QWidget(content);
+		column->setMaximumWidth(style::ConvertScale(780));
+		const auto messages = new QVBoxLayout(column);
+		messages->setContentsMargins(0, 0, 0, 0);
+		messages->setSpacing(style::ConvertScale(12));
+		contentLayout->addWidget(column, 50);
+		contentLayout->addStretch(1);
+		history->setWidget(content);
 		layout->addWidget(history, 1);
+
 		const auto status = new QLabel(this);
 		status->setWordWrap(true);
+		status->setAlignment(Qt::AlignCenter);
 		layout->addWidget(status);
+
 		const auto composer = new QHBoxLayout();
-		composer->setSpacing(style::ConvertScale(8));
+		composer->setSpacing(style::ConvertScale(10));
 		composer->addStretch(1);
 		const auto field = new Ui::RpWidget(this);
-		const auto fieldLayout = new QHBoxLayout(field);
-		fieldLayout->setContentsMargins(padding, style::ConvertScale(6), padding, style::ConvertScale(6));
-		field->setMaximumWidth(style::ConvertScale(720));
+		const auto fieldLayout = material
+			? static_cast<QBoxLayout*>(new QVBoxLayout(field))
+			: new QHBoxLayout(field);
+		const auto fieldInset = style::ConvertScale(material ? 10 : 16);
+		fieldLayout->setContentsMargins(fieldInset, style::ConvertScale(7),
+			fieldInset, style::ConvertScale(material ? 10 : 7));
+		fieldLayout->setSpacing(style::ConvertScale(material ? 4 : 0));
+		field->setMaximumWidth(style::ConvertScale(material ? 900 : 720));
 		const auto input = new GeminiInput(field);
 		input->setFrameShape(QFrame::NoFrame);
 		input->viewport()->setAutoFillBackground(false);
-		input->setPlaceholderText(Text(u"Сообщение"_q, u"Message"_q));
+		input->setPlaceholderText(Text(u"Сообщение…"_q, u"Message…"_q));
 		input->setAccessibleName(input->placeholderText());
-		input->setFixedHeight(style::ConvertScale(46));
+		input->setFixedHeight(style::ConvertScale(material ? 38 : 48));
 		fieldLayout->addWidget(input);
 		setFocusProxy(input);
 		field->paintRequest() | rpl::on_next([=, this] {
@@ -4082,148 +4866,471 @@ public:
 			painter.setRenderHint(QPainter::Antialiasing);
 			painter.setPen(Qt::NoPen);
 			painter.setBrush(_composerColor);
-			const auto radius = style::ConvertScale(20);
+			const auto radius = style::ConvertScale(material ? 22 : 20);
 			painter.drawRoundedRect(field->rect(), radius, radius);
 		}, field->lifetime());
 		composer->addWidget(field, 50);
-		const auto send = new Ui::SendButton(this, st::historySendMac);
-		send->setFixedSize(send->size());
-		composer->addWidget(send, 0, Qt::AlignVCenter);
+		const auto send = material ? nullptr : new Ui::SendButton(this, st::historySendMac);
+		const auto materialSend = material ? new QPushButton(field) : nullptr;
+		const auto role = material ? new QPushButton(field) : nullptr;
+		const auto model = material ? new QPushButton(field) : nullptr;
+		if (material) {
+			const auto tools = new QHBoxLayout();
+			tools->setSpacing(style::ConvertScale(5));
+			tools->addWidget(role);
+			tools->addWidget(model);
+			tools->addStretch();
+			tools->addWidget(materialSend);
+			fieldLayout->addLayout(tools);
+			model->setMaximumWidth(style::ConvertScale(154));
+			connect(role, &QPushButton::clicked, this, [=] {
+				ShowRadioChoiceWithStyle(controller, Text(u"Роль"_q, u"Role"_q),
+					AiChatRoleLabels(), AiChatRoleIndex(), [](int index) {
+						if (index >= 0 && index < 4) {
+							Gemini::SetPreference("role", index);
+						}
+					}, true);
+			});
+			connect(model, &QPushButton::clicked, this, [=] {
+				ChooseAiChatModel(controller, QPointer<QWidget>(model),
+					Gemini::ChatProvider(), true, [=](bool loading) {
+						model->setDisabled(loading);
+					});
+			});
+		} else {
+			send->setFixedSize(send->size());
+			composer->addWidget(send, 0, Qt::AlignVCenter);
+		}
 		composer->addStretch(1);
 		layout->addLayout(composer);
+
+		const auto configure = [=] {
+			ShowAiChatSettings(controller);
+		};
 		const auto submit = [=] {
 			const auto text = input->toPlainText();
 			const auto provider = Gemini::ChatProvider();
 			if (text.trimmed().isEmpty() || Gemini::AiChatWaiting()) {
 				return;
-			} else if (!Gemini::HasKey(provider)) {
-				ShowAiChatSettings(controller);
-				status->setText(Text(
-					u"Укажите ключ %1 в настройках ИИ-чата."_q,
-					u"Set a %1 API key in AI chat settings."_q)
-					.arg(Gemini::ProviderName(provider)));
-				status->show();
+			} else if (!Gemini::ChatConnectionError(provider).isEmpty()) {
+				configure();
+				return;
 			} else if (text.size() > 16000) {
-				status->setText(Text(u"Максимум 16 000 символов."_q, u"Limit: 16,000 characters."_q));
-				status->show();
+				controller->showToast(Text(u"Максимум 16 000 символов."_q, u"Limit: 16,000 characters."_q));
 			} else if (Gemini::AiChatSend(text)) {
 				input->clear();
 			}
 		};
 		input->submit = submit;
-		send->setClickedCallback([=] {
+		const auto sendOrStop = [=] {
 			if (Gemini::AiChatWaiting()) {
 				Gemini::AiChatCancel();
 			} else {
 				submit();
 			}
-		});
+		};
+		if (material) {
+			connect(materialSend, &QPushButton::clicked, this, sendOrStop);
+		} else {
+			send->setClickedCallback(sendOrStop);
+		}
 		const auto refreshSend = [=] {
 			const auto waiting = Gemini::AiChatWaiting();
-			send->setDisabled(!waiting && input->toPlainText().trimmed().isEmpty());
-			send->setState({
-				.type = waiting ? Ui::SendButton::Type::Stop : Ui::SendButton::Type::Send,
-				.fillBgOverride = ReadAiColor(kAiAccent),
-			});
+			const auto disabled = !waiting && input->toPlainText().trimmed().isEmpty();
 			const auto label = waiting ? Text(u"Остановить"_q, u"Stop"_q)
 				: Text(u"Отправить"_q, u"Send"_q);
-			send->setAccessibleName(label);
-			send->setToolTip(label);
+			if (material) {
+				materialSend->setText(label);
+				materialSend->setDisabled(disabled);
+				role->setText(AiChatRoleLabels()[AiChatRoleIndex()]);
+				const auto name = AiChatModelLabel(Gemini::ChatProvider());
+				model->setText(model->fontMetrics().elidedText(name, Qt::ElideRight,
+					style::ConvertScale(120)));
+				model->setToolTip(name);
+				model->setAccessibleName(name);
+			} else {
+				send->setDisabled(disabled);
+				send->setState({
+					.type = waiting ? Ui::SendButton::Type::Stop : Ui::SendButton::Type::Send,
+					.fillBgOverride = ReadAiColor(kAiAccent),
+				});
+				send->setAccessibleName(label);
+				send->setToolTip(label);
+			}
 		};
 		connect(input, &QPlainTextEdit::textChanged, this, refreshSend);
+
+		const auto makeCard = [=](const QString &title, const QString &text,
+				bool user, bool error) {
+			const auto accent = ReadAiColor(kAiAccent);
+			const auto base = ReadAiColor(kAiComposer);
+			const auto cardColor = user
+				? QColor::fromRgbF(
+					base.redF() * .75 + accent.redF() * .25,
+					base.greenF() * .75 + accent.greenF() * .25,
+					base.blueF() * .75 + accent.blueF() * .25)
+				: base;
+			const auto foreground = Theme::LocalThemeTextColor(cardColor);
+			const auto titleColor = error
+				? QColor(255, 140, 130)
+				: foreground;
+			const auto row = new QWidget(column);
+			const auto rowLayout = new QHBoxLayout(row);
+			rowLayout->setContentsMargins(0, 0, 0, 0);
+			const auto card = new QFrame(row);
+			card->setObjectName(u"aiMessageCard"_q);
+			card->setStyleSheet(u"QFrame#aiMessageCard { background-color: %1; border-radius: %2px; }"_q
+				.arg(cardColor.name()).arg(style::ConvertScale(16)));
+			card->setMaximumWidth(style::ConvertScale(user ? 580 : 700));
+			const auto cardLayout = new QVBoxLayout(card);
+			cardLayout->setContentsMargins(padding, style::ConvertScale(10), padding, style::ConvertScale(12));
+			cardLayout->setSpacing(style::ConvertScale(5));
+			const auto heading = new QLabel(title, card);
+			heading->setTextFormat(Qt::PlainText);
+			heading->setFont(st::semiboldFont->f);
+			heading->setStyleSheet(u"color: %1; background: transparent;"_q.arg(titleColor.name()));
+			cardLayout->addWidget(heading);
+			const auto body = new QLabel(text, card);
+			body->setTextFormat(Qt::PlainText);
+			body->setWordWrap(true);
+			body->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+			body->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+			body->setStyleSheet(u"color: %1; background: transparent;"_q.arg(foreground.name()));
+			cardLayout->addWidget(body);
+			if (user) {
+				rowLayout->addStretch(1);
+			}
+			rowLayout->addWidget(card, 4);
+			if (!user) {
+				rowLayout->addStretch(1);
+			}
+			messages->addWidget(row);
+			return body;
+		};
+		const auto refresh = [=, this](bool colorsChanged) {
+			const auto waiting = Gemini::AiChatWaiting();
+			const auto provider = Gemini::ChatProvider();
+			const auto providerName = Gemini::ProviderName(provider);
+			const auto topic = material ? Gemini::AiChatSelectedTopic() : QString();
+			const auto changed = provider != _provider || topic != _topic;
+			if (material && _initialized && changed) {
+				_drafts[{ _provider, _topic }] = input->toPlainText();
+				const auto draft = _drafts.find({ provider, topic });
+				input->setPlainText(draft == _drafts.end() ? QString() : draft->second);
+			}
+			const auto scrollbar = history->verticalScrollBar();
+			const auto position = scrollbar->value();
+			const auto follow = changed
+				|| (waiting && !_wasWaiting)
+				|| (position >= scrollbar->maximum() - style::ConvertScale(24));
+			const auto &entries = Gemini::AiChatHistory();
+			const auto rebuild = colorsChanged || !_initialized
+				|| changed || waiting != _wasWaiting
+				|| _messageCount != entries.size()
+				|| (!material && entries.empty());
+			_provider = provider;
+			_topic = topic;
+			_messageCount = entries.size();
+			_initialized = true;
+			if (rebuild) {
+				while (const auto item = messages->takeAt(0)) {
+					if (const auto widget = item->widget()) {
+						widget->hide();
+						widget->deleteLater();
+					}
+					delete item;
+				}
+				_partialLabel = nullptr;
+				if (entries.empty() && !waiting && material) {
+					addMaterialWelcome(column, messages, input);
+				} else if (entries.empty() && !waiting) {
+					messages->addStretch(1);
+					const auto title = new QLabel(Text(u"Чем помочь?"_q, u"How can I help?"_q), column);
+					auto font = st::semiboldFont->f;
+					font.setPixelSize(style::ConvertScale(26));
+					title->setFont(font);
+					title->setAlignment(Qt::AlignCenter);
+					title->setStyleSheet(u"color: %1;"_q.arg(Theme::LocalThemeTextColor(ReadAiColor(kAiBackground)).name()));
+					messages->addWidget(title);
+					const auto subtitle = new QLabel(
+						providerName + u" · "_q + Gemini::ChatModelName(provider), column);
+					subtitle->setAlignment(Qt::AlignCenter);
+					subtitle->setWordWrap(true);
+					subtitle->setStyleSheet(u"color: %1;"_q.arg(Theme::LocalThemeTextColor(ReadAiColor(kAiBackground)).name()));
+					messages->addWidget(subtitle);
+					if (!Gemini::ChatConnectionError(provider).isEmpty()) {
+						const auto button = new QPushButton(Text(u"Подключить сервис"_q, u"Connect service"_q), column);
+						button->setCursor(Qt::PointingHandCursor);
+						button->setStyleSheet(u"QPushButton { background: %1; color: %2; border: 0; border-radius: %3px; padding: 10px 20px; }"_q
+							.arg(ReadAiColor(kAiAccent).name(), Theme::LocalThemeTextColor(ReadAiColor(kAiAccent)).name())
+							.arg(style::ConvertScale(12)));
+						connect(button, &QPushButton::clicked, this, configure);
+						messages->addWidget(button, 0, Qt::AlignHCenter);
+					}
+					messages->addStretch(1);
+				} else {
+					for (const auto &message : entries) {
+						const auto label = makeCard(
+							message.user ? Text(u"Вы"_q, u"You"_q)
+								: message.error ? Text(u"Ошибка запроса"_q, u"Request error"_q) : providerName,
+							message.text,
+							message.user,
+							message.error);
+						if (&message == &entries.back() && message.error && !waiting) {
+							const auto card = label->parentWidget();
+							const auto button = new QPushButton(Text(u"Повторить запрос"_q, u"Retry request"_q), card);
+							button->setCursor(Qt::PointingHandCursor);
+							button->setStyleSheet(u"QPushButton { background: %1; color: %2; border: 0; border-radius: %3px; padding: 7px 12px; }"_q
+								.arg(ReadAiColor(kAiAccent).name(), Theme::LocalThemeTextColor(ReadAiColor(kAiAccent)).name())
+								.arg(style::ConvertScale(8)));
+							card->layout()->addWidget(button);
+							connect(button, &QPushButton::clicked, this, [=] {
+								if (!Gemini::ChatConnectionError(provider).isEmpty()) {
+									configure();
+								} else if (!Gemini::AiChatRetry()) {
+									controller->showToast(Text(u"Не удалось повторить запрос."_q, u"Could not retry request."_q));
+								}
+							});
+						}
+					}
+					if (waiting) {
+						_partialLabel = makeCard(providerName, QString(), false, false);
+					}
+					messages->addStretch(1);
+				}
+			}
+			if (_partialLabel && waiting) {
+				const auto partial = Gemini::AiChatPartial();
+				_partialLabel->setText(partial.isEmpty()
+					? Text(u"Готовлю ответ…"_q, u"Preparing a response…"_q)
+					: partial);
+			}
+			QTimer::singleShot(0, history, [=] {
+				scrollbar->setValue(follow ? scrollbar->maximum() : position);
+			});
+			status->setText(waiting
+				? Text(u"%1 отвечает…"_q, u"%1 is responding…"_q).arg(providerName)
+				: Gemini::ChatConnectionError(provider));
+			status->setVisible(!status->text().isEmpty()
+				&& (!material || waiting || !entries.empty()));
+			_wasWaiting = waiting;
+			refreshSend();
+		};
 		const auto applyColors = [=, this] {
 			const auto background = ReadAiColor(kAiBackground);
 			const auto accent = ReadAiColor(kAiAccent);
 			_composerColor = ReadAiColor(kAiComposer);
-			const auto text = Theme::LocalThemeTextColor(background);
 			const auto inputText = Theme::LocalThemeTextColor(_composerColor);
-			const auto placeholder = QColor::fromRgbF(
-				(_composerColor.redF() + inputText.redF()) / 2,
-				(_composerColor.greenF() + inputText.greenF()) / 2,
-				(_composerColor.blueF() + inputText.blueF()) / 2);
-			auto palette = history->palette();
-			palette.setColor(QPalette::Base, background);
-			palette.setColor(QPalette::Text, text);
-			palette.setColor(QPalette::Highlight, accent);
-			palette.setColor(QPalette::HighlightedText, Theme::LocalThemeTextColor(accent));
-			history->setPalette(palette);
+			auto palette = input->palette();
 			palette.setColor(QPalette::Base, _composerColor);
 			palette.setColor(QPalette::Text, inputText);
-			palette.setColor(QPalette::PlaceholderText, placeholder);
+			palette.setColor(QPalette::Highlight, accent);
+			palette.setColor(QPalette::HighlightedText, Theme::LocalThemeTextColor(accent));
+			palette.setColor(QPalette::PlaceholderText, QColor::fromRgbF(
+				(_composerColor.redF() + inputText.redF()) / 2,
+				(_composerColor.greenF() + inputText.greenF()) / 2,
+				(_composerColor.blueF() + inputText.blueF()) / 2));
 			input->setPalette(palette);
-			palette.setColor(QPalette::WindowText, text);
+			palette.setColor(QPalette::Window, background);
+			palette.setColor(QPalette::WindowText, Theme::LocalThemeTextColor(background));
+			content->setPalette(palette);
+			content->setAutoFillBackground(true);
 			status->setPalette(palette);
-			empty->setStyleSheet(u"background-color: %1; color: %2; border-radius: %3px; padding: %4px %5px;"_q
-				.arg(_composerColor.name(), inputText.name())
-				.arg(style::ConvertScale(12)).arg(style::ConvertScale(5)).arg(padding));
+			if (material) {
+				const auto base = ReadAiColor(kAiBackground);
+				const auto fill = style::MaterialTone(_composerColor, accent, .35);
+				const auto chipHeight = style::ConvertScale(34);
+				StyleAiPill(role, base, accent, chipHeight);
+				StyleAiPill(model, base, accent, chipHeight);
+				StyleAiPill(materialSend, fill,
+					Theme::LocalThemeTextColor(fill), chipHeight);
+			}
 			field->update();
-			refreshSend();
+			refresh(true);
 		};
 		applyColors();
 		rpl::merge(
 			style::PaletteChanged(),
 			AiChatColorsChanged().events()
 		) | rpl::on_next(applyColors, lifetime());
-		const auto refresh = [=] {
-			const auto waiting = Gemini::AiChatWaiting();
-			const auto provider = Gemini::ChatProvider();
-			const auto providerName = Gemini::ProviderName(provider);
-			const auto scrollbar = history->verticalScrollBar();
-			const auto position = scrollbar->value();
-			const auto follow = (provider != _provider)
-				|| (waiting && !_wasWaiting)
-				|| (position >= scrollbar->maximum());
-			_provider = provider;
-			const auto &messages = Gemini::AiChatHistory();
-			const auto isEmpty = !waiting && messages.empty();
-			empty->setVisible(isEmpty);
-			if (!waiting || !_wasWaiting) {
-				auto text = QString();
-				for (const auto &message : messages) {
-					text += (message.user
-						? Text(u"Вы"_q, u"You"_q)
-						: (message.error ? Text(u"Статус"_q, u"Status"_q) : providerName))
-						+ u"\n"_q + message.text + u"\n\n"_q;
-				}
-				if (waiting) {
-					text += providerName + u"\n"_q;
-				}
-				history->setPlainText(text);
-				_historyEnd = history->document()->characterCount() - 1;
-				_partial.clear();
-			}
-			if (waiting) {
-				const auto partial = Gemini::AiChatPartial();
-				if (partial != _partial) {
-					auto cursor = QTextCursor(history->document());
-					cursor.movePosition(QTextCursor::End);
-					if (partial.startsWith(_partial)) {
-						cursor.insertText(partial.mid(_partial.size()));
-					} else {
-						cursor.setPosition(_historyEnd, QTextCursor::KeepAnchor);
-						cursor.insertText(partial);
-					}
-					_partial = partial;
-				}
-			}
-			scrollbar->setValue(follow ? scrollbar->maximum() : position);
-			status->setText(waiting
-				? Text(u"%1 готовит ответ…"_q, u"%1 is responding…"_q).arg(providerName)
-				: QString());
-			status->setVisible(waiting);
-			_wasWaiting = waiting;
-			refreshSend();
-		};
-		refresh();
-		Gemini::AiChatUpdates() | rpl::on_next(refresh, lifetime());
+		Gemini::AiChatUpdates() | rpl::on_next([=] { refresh(false); }, lifetime());
 	}
 
 private:
+	static void addMaterialWelcome(
+		not_null<QWidget*> column,
+		not_null<QVBoxLayout*> messages,
+		not_null<GeminiInput*> input);
+
 	QColor _composerColor;
+	QString _topic;
+	std::map<std::pair<Gemini::Provider, QString>, QString> _drafts;
 	Gemini::Provider _provider = Gemini::Provider::Gemini;
-	QString _partial;
-	int _historyEnd = 0;
+	QLabel *_partialLabel = nullptr;
+	size_t _messageCount = 0;
+	bool _initialized = false;
 	bool _wasWaiting = false;
+
+};
+
+void GeminiPanel::addMaterialWelcome(
+		not_null<QWidget*> column,
+		not_null<QVBoxLayout*> messages,
+		not_null<GeminiInput*> input) {
+	const auto accent = ReadAiColor(kAiAccent);
+	const auto base = ReadAiColor(kAiComposer);
+	const auto foreground = Theme::LocalThemeTextColor(ReadAiColor(kAiBackground));
+	const auto muted = style::MaterialTone(
+		ReadAiColor(kAiBackground), foreground, .62);
+	messages->addStretch(1);
+	const auto mark = new Ui::RpWidget(column);
+	const auto size = style::ConvertScale(72);
+	mark->setFixedSize(size, size);
+	mark->paintRequest() | rpl::on_next([=] {
+		auto p = QPainter(mark);
+		p.setRenderHint(QPainter::Antialiasing);
+		p.setPen(Qt::NoPen);
+		p.setBrush(style::MaterialTone(base, accent, .13));
+		p.drawEllipse(mark->rect());
+		const auto &icon = st::menuIconCraftTraits;
+		icon.paint(p, (size - icon.width()) / 2, (size - icon.height()) / 2, size, accent);
+	}, mark->lifetime());
+	messages->addWidget(mark, 0, Qt::AlignHCenter);
+	const auto title = new QLabel(Text(u"Новая переписка"_q, u"New conversation"_q), column);
+	auto font = st::semiboldFont->f;
+	font.setPixelSize(style::ConvertScale(19));
+	title->setFont(font);
+	title->setAlignment(Qt::AlignCenter);
+	title->setStyleSheet(u"color: %1;"_q.arg(foreground.name()));
+	messages->addWidget(title);
+	const auto subtitle = new QLabel(Text(
+		u"Выберите готовый запрос или напишите свой."_q,
+		u"Choose a suggested prompt or write your own."_q), column);
+	subtitle->setAlignment(Qt::AlignCenter);
+	subtitle->setWordWrap(true);
+	subtitle->setStyleSheet(u"color: %1;"_q.arg(muted.name()));
+	messages->addWidget(subtitle);
+	const auto prompts = new QWidget(column);
+	prompts->setMaximumWidth(style::ConvertScale(420));
+	const auto grid = new QGridLayout(prompts);
+	grid->setContentsMargins(0, style::ConvertScale(8), 0, 0);
+	grid->setSpacing(style::ConvertScale(8));
+	grid->setColumnStretch(0, 1);
+	grid->setColumnStretch(1, 1);
+	const auto add = [&](int index, QString title, QString prompt) {
+		const auto button = new QPushButton(std::move(title), prompts);
+		StyleAiPill(button, base, accent, style::ConvertScale(44));
+		grid->addWidget(button, index / 2, index % 2);
+		QObject::connect(button, &QPushButton::clicked, input, [=] {
+			auto text = input->toPlainText();
+			const auto previous = input->property("aiPromptPrefix").toString();
+			if (!previous.isEmpty() && text.startsWith(previous)) {
+				text.remove(0, previous.size());
+			}
+			input->setProperty("aiPromptPrefix", prompt);
+			input->setPlainText(prompt + text);
+			input->moveCursor(QTextCursor::End);
+			input->setFocus();
+		});
+	};
+	add(0, Text(u"Перевод текста"_q, u"Translate text"_q),
+		Text(u"Переведи на русский:\n"_q, u"Translate into English:\n"_q));
+	add(1, Text(u"Исправление ошибок"_q, u"Fix mistakes"_q),
+		Text(u"Исправь ошибки в тексте:\n"_q, u"Fix the mistakes in this text:\n"_q));
+	add(2, Text(u"Краткий пересказ"_q, u"Summarize"_q),
+		Text(u"Кратко перескажи этот текст:\n"_q, u"Summarize this text:\n"_q));
+	add(3, Text(u"Разбор кода"_q, u"Explain code"_q),
+		Text(u"Объясни, как работает этот код:\n"_q, u"Explain how this code works:\n"_q));
+	messages->addWidget(prompts, 0, Qt::AlignHCenter);
+	messages->addStretch(1);
+}
+
+QString AiTopicTitle(const Gemini::AiChatTopic &topic) {
+	return topic.id.isEmpty()
+		? Text(u"Общее"_q, u"General"_q)
+		: topic.title.isEmpty()
+		? Text(u"Новая тема"_q, u"New topic"_q)
+		: topic.title;
+}
+
+class AiTopicRow final : public QAbstractButton {
+public:
+	AiTopicRow(QWidget *parent, Gemini::AiChatTopic topic, bool selected)
+	: QAbstractButton(parent)
+	, _topic(std::move(topic))
+	, _selected(selected) {
+		setCursor(Qt::PointingHandCursor);
+		setFixedHeight(style::ConvertScale(65));
+		setAccessibleName(AiTopicTitle(_topic));
+		setFocusPolicy(Qt::StrongFocus);
+	}
+
+private:
+	void paintEvent(QPaintEvent *) override {
+		auto p = QPainter(this);
+		p.setRenderHint(QPainter::Antialiasing);
+		const auto accent = ReadAiColor(kAiAccent);
+		const auto base = ReadAiColor(kAiComposer);
+		const auto fill = style::MaterialTone(base, accent, _selected
+			? .24 : (underMouse() || hasFocus()) ? .10 : 0.);
+		const auto text = Theme::LocalThemeTextColor(fill);
+		const auto muted = _selected ? text : style::MaterialTone(fill, text, .56);
+		const auto radius = style::ConvertScale(_selected ? 5 : 10);
+		p.setPen(Qt::NoPen);
+		p.setBrush(fill);
+		p.drawRoundedRect(rect(), radius, radius);
+		const auto inset = style::ConvertScale(8);
+		const auto size = style::ConvertScale(47);
+		const auto avatar = QRect(inset, (height() - size) / 2, size, size);
+		const auto colors = std::array{
+			QColor(255, 158, 66), QColor(75, 156, 214), QColor(169, 109, 207),
+		};
+		const auto avatarColor = _topic.id.isEmpty()
+			? style::MaterialTone(fill, accent, .25)
+			: colors[qHash(_topic.id) % colors.size()];
+		p.setBrush(avatarColor);
+		p.drawEllipse(avatar);
+		if (_topic.id.isEmpty()) {
+			const auto &icon = st::menuIconChatBubble;
+			icon.paint(p, avatar.center().x() - icon.width() / 2,
+				avatar.center().y() - icon.height() / 2, width(), text);
+		} else {
+			p.setPen(Theme::LocalThemeTextColor(avatarColor));
+			p.setFont(st::semiboldFont->f);
+			p.drawText(avatar, Qt::AlignCenter, AiTopicTitle(_topic).left(1).toUpper());
+		}
+		const auto left = avatar.x() + size + style::ConvertScale(12);
+		const auto available = std::max(width() - left - 2 * inset, 0);
+		const auto time = _topic.date ? base::unixtime::parse(_topic.date) : QDateTime();
+		const auto stamp = !time.isValid() ? QString()
+			: (time.date() == QDate::currentDate())
+			? time.time().toString(u"HH:mm"_q)
+			: time.date().toString(u"dd.MM"_q);
+		p.setFont(st::normalFont->f);
+		p.setPen(muted);
+		const auto stampWidth = p.fontMetrics().horizontalAdvance(stamp);
+		if (!stamp.isEmpty() && stampWidth < available / 2) {
+			p.drawText(QRect(left, inset, available, style::ConvertScale(20)),
+				Qt::AlignRight | Qt::AlignVCenter, stamp);
+		}
+		p.setFont(st::semiboldFont->f);
+		p.setPen(text);
+		const auto titleWidth = available - ((stampWidth && stampWidth < available / 2)
+			? stampWidth + inset : 0);
+		p.drawText(QRect(left, inset, titleWidth, style::ConvertScale(20)),
+			Qt::AlignLeft | Qt::AlignVCenter, p.fontMetrics().elidedText(
+				AiTopicTitle(_topic), Qt::ElideRight, titleWidth));
+		p.setFont(st::normalFont->f);
+		p.setPen(muted);
+		const auto preview = _topic.preview.isEmpty()
+			? Text(u"Нет сообщений"_q, u"No messages"_q) : _topic.preview;
+		p.drawText(QRect(left, height() / 2, available, style::ConvertScale(19)),
+			Qt::AlignLeft | Qt::AlignVCenter,
+			p.fontMetrics().elidedText(preview, Qt::ElideRight, available));
+	}
+
+	const Gemini::AiChatTopic _topic;
+	const bool _selected;
 
 };
 
@@ -4238,6 +5345,10 @@ public:
 		layout->setContentsMargins(0, 0, 0, 0);
 		layout->setSpacing(0);
 		layout->setSizeConstraint(QLayout::SetNoConstraint);
+		if (Core::Telega::UseMaterial3Style()) {
+			setupMaterial(layout, controller);
+			return;
+		}
 		const auto bar = new Ui::RpWidget(this);
 		bar->setFixedHeight(st::topBarHeight);
 		const auto barLayout = new QHBoxLayout(bar);
@@ -4247,9 +5358,23 @@ public:
 		back->setAccessibleName(Text(u"Назад"_q, u"Back"_q));
 		back->setClickedCallback([this] { showBackInternal(); });
 		barLayout->addWidget(back);
+		const auto titles = new QVBoxLayout();
+		titles->setContentsMargins(0, style::ConvertScale(4), 0, style::ConvertScale(4));
+		titles->setSpacing(1);
 		const auto title = new QLabel(TelegaAiChatLabel(), bar);
 		title->setFont(st::semiboldFont->f);
-		barLayout->addWidget(title);
+		titles->addWidget(title);
+		const auto subtitle = new QLabel(bar);
+		subtitle->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+		titles->addWidget(subtitle);
+		barLayout->addLayout(titles, 3);
+		const auto refreshProvider = [=] {
+			const auto provider = Gemini::ChatProvider();
+			subtitle->setText(Gemini::ProviderName(provider) + u" · "_q
+				+ Gemini::ChatModelName(provider));
+		};
+		refreshProvider();
+		Gemini::AiChatUpdates() | rpl::on_next(refreshProvider, lifetime());
 		barLayout->addStretch();
 		const auto headerButton = [&](const style::icon *icon, const QString &name) {
 			const auto button = new Ui::IconButton(bar, st::historyTopBarBack);
@@ -4274,7 +5399,7 @@ public:
 					u"Delete the local history for %1?"_q)
 					.arg(Gemini::ProviderName(provider)),
 				.confirmed = [=] {
-					if (!Gemini::AiChatClear(provider)) {
+					if (!Gemini::AiChatClear(provider, {})) {
 						controller->showToast(Text(u"Не удалось удалить историю."_q,
 							u"Could not clear the history."_q));
 					}
@@ -4294,6 +5419,7 @@ public:
 			auto palette = title->palette();
 			palette.setColor(QPalette::WindowText, text);
 			title->setPalette(palette);
+			subtitle->setPalette(palette);
 			for (const auto button : { back, clear, settings }) {
 				button->setIconColorOverride(text);
 			}
@@ -4355,11 +5481,270 @@ protected:
 	}
 
 private:
+	void setupMaterial(
+		not_null<QVBoxLayout*> layout,
+		not_null<Window::SessionController*> controller);
+
 	const not_null<GeminiPanel*> _panel;
 	QColor _background;
 	QColor _header;
 
 };
+
+void AiChat::setupMaterial(
+		not_null<QVBoxLayout*> layout,
+		not_null<Window::SessionController*> controller) {
+	const auto inset = style::ConvertScale(8);
+	layout->setContentsMargins(inset, inset, inset, inset);
+	layout->setSpacing(inset);
+	const auto bar = new Ui::RpWidget(this);
+	bar->setFixedHeight(style::ConvertScale(46));
+	const auto header = new QHBoxLayout(bar);
+	header->setSpacing(inset);
+	header->setContentsMargins(inset, 0, inset, 0);
+	const auto left = new QWidget(bar);
+	const auto branding = new QHBoxLayout(left);
+	branding->setContentsMargins(0, 0, 0, 0);
+	branding->setSpacing(style::ConvertScale(5));
+	const auto headerButton = [&](QWidget *parent, const style::icon *icon,
+			QString name, Fn<void()> action) {
+		const auto button = new Ui::IconButton(parent, st::historyTopBarBack);
+		if (icon) {
+			button->setIconOverride(icon, icon);
+		}
+		button->setFixedSize(style::ConvertScale(34), style::ConvertScale(34));
+		button->setAccessibleName(name);
+		button->setToolTip(name);
+		button->setClickedCallback(std::move(action));
+		return button;
+	};
+	const auto back = headerButton(left, nullptr, Text(u"Назад"_q, u"Back"_q),
+		[this] { showBackInternal(); });
+	branding->addWidget(back);
+	const auto brand = new QLabel(TelegaAiChatLabel(), left);
+	brand->setFont(st::semiboldFont->f);
+	branding->addWidget(brand);
+	branding->addStretch();
+	const auto settings = headerButton(left, &st::menuIconSettings,
+		Text(u"Настройки ИИ-чата"_q, u"AI chat settings"_q),
+		[=] { ShowAiChatSettings(controller); });
+	branding->addWidget(settings);
+	header->addWidget(left);
+	const auto titles = new QVBoxLayout();
+	titles->setSpacing(1);
+	titles->setContentsMargins(inset, style::ConvertScale(4), 0, style::ConvertScale(4));
+	const auto title = new QLabel(bar);
+	const auto subtitle = new QLabel(bar);
+	for (const auto label : { title, subtitle }) {
+		label->setTextFormat(Qt::PlainText);
+		label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+		titles->addWidget(label);
+	}
+	title->setFont(st::semiboldFont->f);
+	header->addLayout(titles, 1);
+	const auto more = new Ui::IconButton(bar, st::topBarMenuToggle);
+	more->setFixedSize(style::ConvertScale(34), style::ConvertScale(34));
+	more->setAccessibleName(Text(u"Действия темы"_q, u"Topic actions"_q));
+	header->addWidget(more);
+	layout->addWidget(bar);
+
+	const auto body = new Ui::RpWidget(this);
+	const auto columns = new QHBoxLayout(body);
+	columns->setContentsMargins(0, 0, 0, 0);
+	columns->setSpacing(inset);
+	const auto sidebar = new QScrollArea(body);
+	sidebar->setFrameShape(QFrame::NoFrame);
+	sidebar->setWidgetResizable(true);
+	sidebar->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+	sidebar->setAccessibleName(Text(u"Темы ИИ-чата"_q, u"AI chat topics"_q));
+	sidebar->setStyleSheet(u"QScrollArea { background: transparent; border: 0; }"_q);
+	sidebar->viewport()->setAutoFillBackground(false);
+	const auto sidebarContent = new QWidget(sidebar);
+	const auto sidebarLayout = new QVBoxLayout(sidebarContent);
+	sidebarLayout->setContentsMargins(0, 0, 0, 0);
+	sidebarLayout->setSpacing(style::ConvertScale(2));
+	const auto newTopicTitle = Text(u"Новая тема"_q, u"New topic"_q);
+	const auto newButton = new QPushButton(u"+  "_q + newTopicTitle, sidebarContent);
+	newButton->setAccessibleName(newTopicTitle);
+	sidebarLayout->addWidget(newButton);
+	const auto topics = new QVBoxLayout();
+	topics->setSpacing(style::ConvertScale(2));
+	sidebarLayout->addLayout(topics);
+	sidebarLayout->addStretch(1);
+	sidebar->setWidget(sidebarContent);
+	sidebarContent->setAutoFillBackground(false);
+	columns->addWidget(sidebar);
+	columns->addWidget(_panel, 1);
+	layout->addWidget(body, 1);
+
+	const auto resizeSidebar = [=](int width) {
+		const auto wide = width >= style::ConvertScale(550);
+		const auto size = std::clamp(width * 3 / 10,
+			style::ConvertScale(190), style::ConvertScale(280));
+		sidebar->setVisible(wide);
+		sidebar->setFixedWidth(size);
+		left->setFixedWidth(wide ? std::max(size - 2 * inset, 0)
+			: style::ConvertScale(130));
+		bar->update();
+	};
+	body->widthValue() | rpl::on_next(resizeSidebar, body->lifetime());
+
+	const auto createTopic = [=] {
+		if (!Gemini::AiChatCreateTopic()) {
+			controller->showToast(Text(u"Не удалось создать тему."_q,
+				u"Could not create the topic."_q));
+		}
+	};
+	const auto switchTopic = [=](const QString &id) {
+		if (!Gemini::AiChatSwitchTopic(id)) {
+			controller->showToast(Text(u"Не удалось открыть тему."_q,
+				u"Could not open the topic."_q));
+		}
+	};
+	connect(newButton, &QPushButton::clicked, this, createTopic);
+	more->setClickedCallback([=] {
+		const auto provider = Gemini::ChatProvider();
+		const auto active = Gemini::AiChatSelectedTopic();
+		const auto waiting = Gemini::AiChatWaiting();
+		const auto menu = Ui::CreateChild<Ui::PopupMenu>(more, st::popupMenuWithIcons);
+		if (!waiting) {
+			menu->addAction(newTopicTitle, createTopic, &st::menuIconAdd);
+			menu->addAction(Text(u"Перейти к теме"_q, u"Switch topic"_q), [=] {
+				const auto entries = Gemini::AiChatTopics();
+				auto choices = QStringList();
+				for (const auto &topic : entries) {
+					choices.push_back(AiTopicTitle(topic));
+				}
+				const auto index = ranges::find(entries, active, &Gemini::AiChatTopic::id)
+					- entries.begin();
+				ShowRadioChoiceWithStyle(controller, Text(u"Темы"_q, u"Topics"_q),
+					choices, int(index), [=](int index) {
+						if (provider == Gemini::ChatProvider() && index >= 0
+							&& index < int(entries.size())) {
+							switchTopic(entries[index].id);
+						}
+					}, true);
+			}, &st::menuIconChatBubble);
+			if (!active.isEmpty()) {
+				menu->addAction(Text(u"Переименовать тему"_q, u"Rename topic"_q), [=] {
+					const auto entries = Gemini::AiChatTopics();
+					const auto current = ranges::find(entries, active, &Gemini::AiChatTopic::id);
+					if (current != entries.end()) {
+						ShowAiSettingInput(controller, Text(u"Название темы"_q, u"Topic title"_q),
+							AiTopicTitle(*current), {}, [=](QString name) {
+								return provider == Gemini::ChatProvider()
+									&& Gemini::AiChatRenameTopic(active, name);
+							});
+					}
+				}, &st::menuIconEdit);
+			}
+			if (!Gemini::AiChatHistory().empty()) {
+				menu->addAction(Text(u"Очистить тему"_q, u"Clear topic"_q), [=] {
+					controller->show(Ui::MakeConfirmBox({
+						.text = Text(u"Удалить все сообщения в этой теме?"_q,
+							u"Delete all messages in this topic?"_q),
+						.confirmed = [=] {
+							if (!Gemini::AiChatClear(provider, active)) {
+								controller->showToast(Text(u"Не удалось очистить тему."_q,
+									u"Could not clear the topic."_q));
+							}
+						},
+						.confirmText = Text(u"Очистить"_q, u"Clear"_q),
+						.confirmStyle = &st::attentionBoxButton,
+					}));
+				}, &st::menuIconDelete);
+			}
+		} else {
+			menu->addAction(Text(u"Остановить ответ"_q, u"Stop response"_q),
+				[] { Gemini::AiChatCancel(); });
+		}
+		menu->popup(more->mapToGlobal(QPoint(0, more->height())));
+	});
+
+	struct TopicsViewState {
+		std::vector<Gemini::AiChatTopic> entries;
+		QString active;
+		bool waiting = false;
+	};
+	const auto state = lifetime().make_state<TopicsViewState>();
+	const auto refresh = [=](bool repaint) {
+		const auto entries = Gemini::AiChatTopics();
+		const auto active = Gemini::AiChatSelectedTopic();
+		const auto waiting = Gemini::AiChatWaiting();
+		const auto selected = ranges::find(entries, active, &Gemini::AiChatTopic::id);
+		title->setText(selected == entries.end()
+			? AiTopicTitle(entries.front()) : AiTopicTitle(*selected));
+		subtitle->setText(AiChatModelLabel(Gemini::ChatProvider()) + u" · "_q
+			+ AiChatRoleLabels()[AiChatRoleIndex()]);
+		if (!repaint && entries == state->entries && active == state->active
+			&& waiting == state->waiting) {
+			return;
+		}
+		const auto added = !state->entries.empty() && entries.size() > state->entries.size();
+		const auto scrollbar = sidebar->verticalScrollBar();
+		const auto scroll = scrollbar->value();
+		state->entries = entries;
+		state->active = active;
+		state->waiting = waiting;
+		newButton->setDisabled(waiting);
+		while (const auto item = topics->takeAt(0)) {
+			if (const auto widget = item->widget()) {
+				widget->hide();
+				widget->deleteLater();
+			}
+			delete item;
+		}
+		for (const auto &topic : entries) {
+			const auto row = new AiTopicRow(sidebarContent, topic, topic.id == active);
+			row->setDisabled(waiting && topic.id != active);
+			connect(row, &QAbstractButton::clicked, this, [=, id = topic.id] {
+				if (id != Gemini::AiChatSelectedTopic()) {
+					switchTopic(id);
+				}
+			});
+			topics->addWidget(row);
+		}
+		QTimer::singleShot(0, sidebar, [=] {
+			scrollbar->setValue(added ? scrollbar->maximum() : scroll);
+		});
+	};
+	bar->paintRequest() | rpl::on_next([=, this] {
+		auto p = QPainter(bar);
+		p.setRenderHint(QPainter::Antialiasing);
+		p.setBrush(_header);
+		p.setPen(QPen(style::MaterialTone(_header, st::windowFg->c, .17)));
+		const auto radius = style::ConvertScale(17);
+		p.drawRoundedRect(QRectF(bar->rect()).adjusted(.5, .5, -.5, -.5), radius, radius);
+		if (sidebar->isVisible()) {
+			const auto x = left->geometry().right() + inset / 2;
+			p.drawLine(x, inset, x, bar->height() - inset);
+		}
+	}, bar->lifetime());
+	const auto applyColors = [=, this] {
+		_background = ReadAiColor(kAiBackground);
+		_header = ReadAiColor(kAiHeader);
+		const auto foreground = Theme::LocalThemeTextColor(_header);
+		const auto muted = style::MaterialTone(_header, foreground, .62);
+		for (const auto label : { brand, title, subtitle }) {
+			auto palette = label->palette();
+			palette.setColor(QPalette::WindowText, label == subtitle ? muted : foreground);
+			label->setPalette(palette);
+		}
+		for (const auto button : { back, settings, more }) {
+			button->setIconColorOverride(muted);
+		}
+		StyleAiPill(newButton, ReadAiColor(kAiComposer), foreground, style::ConvertScale(40));
+		newButton->setStyleSheet(newButton->styleSheet()
+			+ u"QPushButton { text-align: left; }"_q);
+		bar->update();
+		update();
+		refresh(true);
+	};
+	rpl::merge(style::PaletteChanged(), AiChatColorsChanged().events()
+	) | rpl::on_next(applyColors, lifetime());
+	Gemini::AiChatUpdates() | rpl::on_next([=] { refresh(false); }, lifetime());
+	applyColors();
+}
 
 class AiChatMemento final : public Window::SectionMemento {
 public:
@@ -4396,6 +5781,51 @@ struct Category {
 	const style::icon *icon;
 	Type section;
 };
+
+std::vector<Category> TelegaCategories(
+		not_null<Window::SessionController*> controller) {
+	auto categories = std::vector<Category>{
+		{
+			Text(u"Основные"_q, u"General"_q),
+			Text(u"Перевод, сеть и хранилище"_q, u"Translation, network and storage"_q),
+			u"перевод переводчик язык исключения google telega translation language network сеть прокси proxy tg-ws-proxy connection memory папка загрузок download folder upload ускорение speed cloudflare http/2 домены worker"_q,
+			&st::menuIconSettings,
+			General::Id(),
+		},
+		{ Text(u"Оформление"_q, u"Appearance"_q), Text(u"Логотип, шрифт, папки"_q, u"Logo, font, folders"_q), u"stories историй аватар avatar radius скругление шрифт font папки folders статус status стикеры stickers timestamps emoji эмодзи logo логотип icon иконка значок zalgo шум локальный premium"_q, &st::menuIconPalette, Appearance::Id() },
+		{
+			Text(u"Настройки стилей"_q, u"Style settings"_q),
+			Text(u"Выбор стиля интерфейса"_q, u"Choose an interface style"_q),
+			u"macos telegram windows material design 3 unigram дизайн темы фон обои яркость импорт экспорт themes wallpaper background brightness import export"_q,
+			&st::menuIconCustomize,
+			StyleSettings::Id(),
+		},
+		{ Text(u"Сообщения"_q, u"Messages"_q), Text(u"Жесты, ввод, стикеры, медиа"_q, u"Gestures, input, stickers, media"_q), u"emoji reactions реакции send запятая упоминание копирование comma mention copy toast hd video перемотка видео хвостиков bubble tails пауза pause клик click секунды seconds просмотр views пересылка forward цитата quote count символы gifs голосовые voice калькулятор calculator меню menu online сведения details quick actions быстрые действия poll опрос gemini расшифровка кружок видеосообщение"_q, &st::menuIconChatBubble, Messages::Id() },
+		{ Text(u"Приватность"_q, u"Privacy"_q), Text(u"Профиль и сохранение сообщений"_q, u"Profile and message retention"_q), u"номер phone профиль profile регистрация registration dc дата-центр last seen посещения password capture скриншот захват стрим streamer music обложка печатает typing прочитано read receipt истории stories online offline ghost авторы участники authors members удалённые удаленные изменения deleted edited message retention"_q, &st::menuIconLock, Privacy::Id() },
+		{ Text(u"Обновления"_q, u"Updates"_q), Text(u"GitHub, резервная копия"_q, u"GitHub, preferences backup"_q), u"auto версия импорт экспорт установить install restart перезапуск"_q, &st::menuIconRestore, Updates::Id() },
+		{ Text(u"Поддержать"_q, u"Support"_q), Text(u"Бейдж, CloudTips, контакты"_q, u"Badge, CloudTips, contacts"_q), u"бейдж badge значок донат пожертвования donate разработчик developer канал channel чат chat dev_outside telega_release telega_release_chat"_q, &st::menuIconLike, SupportProject::Id() },
+	};
+	if (CanManageTelegaBadges(&controller->session())) {
+		categories.push_back({
+			TelegaAdmin::titleText(),
+			Text(u"Жалобы, пометки, подтверждения и бейджи"_q,
+				u"Complaints, marks, verifications and badges"_q),
+			u"админ жалобы пометки moderator admin complaints marks"_q,
+			&st::menuIconReport,
+			TelegaAdmin::Id(),
+		});
+	}
+	if (Core::Telega::UseMaterial3Style()) {
+		categories.push_back({
+			TelegaAiChatLabel(),
+			Text(u"Сервис, модель и генерация"_q, u"Service, model, and generation"_q),
+			u"ии ai chat gemini openai claude модель ключ роль история"_q,
+			&st::menuIconCraftTraits,
+			AiChatSettings::Id(),
+		});
+	}
+	return categories;
+}
 
 class CategoryButton final : public QAbstractButton {
 public:
@@ -4504,7 +5934,8 @@ public:
 	: Section(parent, controller)
 	, _mark(new QLabel(this))
 	, _brand(new QLabel(u"Telega Desktop"_q, this))
-	, _version(new QLabel(QString::fromLatin1(TELEGA_DISPLAY_VERSION), this))
+	, _version(new QLabel(
+		QString::fromLatin1(TELEGA_DISPLAY_VERSION " [Lite]"), this))
 	, _search(CreateSectionSearchRow(this))
 	, _empty(new QLabel(Text(u"Ничего не найдено"_q, u"No results"_q), this)) {
 		ThemeQtWidget(this);
@@ -4523,22 +5954,7 @@ public:
 		_brand->setFont(font);
 		_version->setForegroundRole(QPalette::PlaceholderText);
 		_empty->setAlignment(Qt::AlignCenter);
-		auto categories = std::vector<Category>{
-			{ Text(u"Оформление"_q, u"Appearance"_q), Text(u"Логотип, шрифт, папки"_q, u"Logo, font, folders"_q), u"stories историй аватар avatar radius скругление шрифт font папки folders статус status стикеры stickers timestamps emoji эмодзи logo логотип icon иконка значок zalgo шум локальный premium"_q, &st::menuIconPalette, Appearance::Id() },
-			{
-				Text(u"Настройки стилей"_q, u"Style settings"_q),
-				Text(u"Выбор стиля интерфейса"_q, u"Choose an interface style"_q),
-				u"macos telegram windows material design 3 unigram дизайн темы фон обои яркость импорт экспорт themes wallpaper background brightness import export"_q,
-				&st::menuIconCustomize,
-				StyleSettings::Id(),
-			},
-			{ Text(u"Сообщения"_q, u"Messages"_q), Text(u"Жесты, ввод, стикеры, медиа"_q, u"Gestures, input, stickers, media"_q), u"emoji reactions реакции send запятая упоминание копирование comma mention copy toast hd video перемотка видео хвостиков bubble tails пауза pause клик click секунды seconds просмотр views пересылка forward цитата quote count символы gifs голосовые voice калькулятор calculator меню menu online сведения details quick actions быстрые действия poll опрос gemini расшифровка кружок видеосообщение"_q, &st::menuIconChatBubble, Messages::Id() },
-			{ Text(u"Перевод"_q, u"Translation"_q), Text(u"Сервис, язык, чаты"_q, u"Service, language, chats"_q), u"language переводчик google встроенный"_q, &st::menuIconTranslate, Translation::Id() },
-			{ Text(u"Приватность"_q, u"Privacy"_q), Text(u"Профиль и сохранение сообщений"_q, u"Profile and message retention"_q), u"номер phone профиль profile регистрация registration dc дата-центр last seen посещения password capture скриншот захват стрим streamer music обложка печатает typing прочитано read receipt истории stories online offline ghost авторы участники authors members удалённые удаленные изменения deleted edited message retention"_q, &st::menuIconLock, Privacy::Id() },
-			{ Text(u"Сеть"_q, u"Network"_q), Text(u"Прокси, загрузки"_q, u"Proxy and downloads"_q), u"tg-ws-proxy connection memory папка загрузок download folder upload ускорение speed cloudflare http/2 домены worker"_q, &st::menuIconNetwork, Network::Id() },
-			{ Text(u"Обновления"_q, u"Updates"_q), Text(u"GitHub, резервная копия"_q, u"GitHub, preferences backup"_q), u"auto версия импорт экспорт установить install restart перезапуск"_q, &st::menuIconRestore, Updates::Id() },
-			{ Text(u"Поддержать"_q, u"Support"_q), Text(u"Бейдж, CloudTips, контакты"_q, u"Badge, CloudTips, contacts"_q), u"бейдж badge значок донат пожертвования donate разработчик developer канал channel чат chat dev_outside telega_release telega_release_chat"_q, &st::menuIconLike, SupportProject::Id() },
-		};
+		auto categories = TelegaCategories(controller);
 		for (auto &category : categories) {
 			const auto target = category.section;
 			const auto button = new CategoryButton(this, std::move(category));
@@ -4562,7 +5978,8 @@ protected:
 		const auto pad = style::ConvertScale(14);
 		const auto gap = style::ConvertScale(Core::Telega::UseMaterial3Style() ? 2 : 6);
 		const auto cardHeight = style::ConvertScale(72);
-		const auto wide = newWidth >= style::ConvertScale(330);
+		const auto wide = !Core::Telega::UseMaterial3Style()
+			&& newWidth >= style::ConvertScale(330);
 		const auto columns = wide ? 2 : 1;
 		const auto inner = std::max(newWidth - 2 * pad, 0);
 		const auto cell = std::max((inner - (columns - 1) * gap) / columns, 0);
@@ -4616,6 +6033,14 @@ rpl::producer<bool> MainSettingsItemShownValue(MainSettingsItem item) {
 		});
 }
 
+void ForEachTelegaSection(
+		not_null<Window::SessionController*> controller,
+		Fn<void(Type, QString, const style::icon&)> add) {
+	for (const auto &category : TelegaCategories(controller)) {
+		add(category.section, category.title, *category.icon);
+	}
+}
+
 Type TelegaId() {
 	return Telega::Id();
 }
@@ -4636,6 +6061,35 @@ void ShowTelegaAiChat(not_null<Window::SessionController*> controller) {
 		controller->showSettings(params);
 	}
 	controller->showSection(std::make_shared<AiChatMemento>(), params);
+}
+
+QString TelegaComplaintLabel() {
+	return Text(u"Жалоба (Telega)"_q, u"Report (Telega)"_q);
+}
+
+bool CanFileTelegaComplaint(PeerData *peer) {
+	return peer && peer->isUser() && !peer->isSelf()
+		&& !peer->session().isTestMode() && Moderation::Available();
+}
+
+void ShowTelegaComplaint(
+		not_null<Window::SessionController*> controller,
+		not_null<PeerData*> peer) {
+	if (!CanFileTelegaComplaint(peer)) {
+		return;
+	}
+	const auto id = qint64(peerToUser(peer->id).bare);
+	ShowRadioChoice(controller, TelegaComplaintLabel(), {
+		Text(u"Мошенничество"_q, u"Scam"_q),
+		Text(u"Выдаёт себя за другого"_q, u"Impersonation"_q),
+		Text(u"Спам"_q, u"Spam"_q),
+		Text(u"Домогательства"_q, u"Harassment"_q),
+		Text(u"Другое"_q, u"Other"_q),
+	}, -1, [=](int index) {
+		if (index >= 0 && index <= int(Moderation::Reason::Other)) {
+			ShowComplaintForm(controller, id, Moderation::Reason(index));
+		}
+	});
 }
 
 QString TelegaSettingsLabel() {

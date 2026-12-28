@@ -37,8 +37,9 @@ official app. The setup language can be chosen on every run. During an upgrade,
 Setup asks the matching installed client to quit normally and checks that its
 files are writable before installing. If Setup still reports a locked file,
 exit that copy from the tray and retry. Setup logs its result to a `Setup Log`
-file in `%TEMP%`. The unchecked Tg Ws Proxy task opts in to starting the bundled
-loopback helper with Telegram. Connect from the helper tray on first use;
+file in `%TEMP%`. The tg-ws-proxy task is selected by default and starts the
+bundled loopback helper with Telegram. Clear the task to opt out. Connect from
+the helper tray on first use;
 Setup does not replace existing proxy settings. Do not distribute `tdata`,
 test profiles, signing keys or debug symbols with any artifact.
 

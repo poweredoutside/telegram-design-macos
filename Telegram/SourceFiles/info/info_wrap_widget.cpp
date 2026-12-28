@@ -551,7 +551,8 @@ void WrapWidget::setupTopBarMenuToggle() {
 		addProfileCallsButton();
 	} else if (section.type() == Section::Type::Settings) {
 		addTopBarMenuButton();
-		if (section.settingsType() == ::Settings::MainId()) {
+		if (section.settingsType() == ::Settings::MainId()
+			&& !(Core::Telega::UseMaterial3Style() && wrap() == Wrap::Layer)) {
 			const auto &st = Core::Telega::UseMacOSStyle()
 				? st::infoSettingsTopBarSearch
 				: (wrap() == Wrap::Layer)
@@ -914,6 +915,13 @@ rpl::producer<> WrapWidget::contentChanged() const {
 	return _contentChanges.events();
 }
 
+bool WrapWidget::containsSettings() const {
+	return _controller->section().type() == Section::Type::Settings
+		|| ranges::any_of(_historyStack, [](const auto &item) {
+			return item.section->section().type() == Section::Type::Settings;
+		});
+}
+
 bool WrapWidget::hasTopBarShadow() const {
 	return _topShadow->toggled();
 }
@@ -993,7 +1001,8 @@ bool WrapWidget::showInternal(
 		not_null<Window::SectionMemento*> memento,
 		const Window::SectionShow &params) {
 	if (auto infoMemento = dynamic_cast<Memento*>(memento.get())) {
-		if (_mementoTaken || infoMemento->stackSize() > 1) {
+		if (_mementoTaken || infoMemento->stackSize() > 1
+			|| (wrap() != Wrap::Layer && infoMemento->requiresSettingsLayer())) {
 			return false;
 		}
 		auto content = infoMemento->content();

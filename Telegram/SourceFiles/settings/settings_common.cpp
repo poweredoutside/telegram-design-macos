@@ -13,6 +13,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "lottie/lottie_icon.h"
 #include "menu/menu_send_details.h"
 #include "settings/settings_key_navigation.h"
+#include "settings/settings_scroll.h"
 #include "ui/effects/animations.h"
 #include "ui/effects/premium_graphics.h"
 #include "ui/effects/premium_star_particles.h"
@@ -38,6 +39,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_widgets.h"
 
 #include <QAction>
+#include <QtGui/QWheelEvent>
+#include <QtWidgets/QApplication>
+#include <QtWidgets/QScrollBar>
 #include <QtSvg/QSvgRenderer>
 #include <QtGui/QPainterPath>
 #include <array>
@@ -47,7 +51,7 @@ namespace {
 
 class GroupedSettingsContent final : public Ui::RpWidget {
 public:
-	explicit GroupedSettingsContent(QWidget *parent);
+	GroupedSettingsContent(QWidget *parent, bool fullWidth);
 	[[nodiscard]] not_null<Ui::VerticalLayout*> content() const;
 
 protected:
@@ -55,12 +59,14 @@ protected:
 
 private:
 	const not_null<Ui::VerticalLayout*> _content;
+	const bool _fullWidth;
 
 };
 
-GroupedSettingsContent::GroupedSettingsContent(QWidget *parent)
+GroupedSettingsContent::GroupedSettingsContent(QWidget *parent, bool fullWidth)
 : RpWidget(parent)
-, _content(Ui::CreateChild<Ui::VerticalLayout>(this)) {
+, _content(Ui::CreateChild<Ui::VerticalLayout>(this))
+, _fullWidth(fullWidth) {
 	_content->heightValue() | rpl::on_next([=](int height) {
 		resize(width(), height);
 	}, lifetime());
@@ -79,7 +85,7 @@ int GroupedSettingsContent::resizeGetHeight(int newWidth) {
 	const auto innerWidth = std::clamp(
 		newWidth - 2 * inset,
 		0,
-		fluent ? newWidth : style::ConvertScale(600));
+		(fluent || _fullWidth) ? newWidth : style::ConvertScale(600));
 	_content->resizeToWidth(innerWidth);
 	_content->move((newWidth - innerWidth) / 2, 0);
 	return _content->height();
@@ -344,6 +350,66 @@ void HighlightWidget(QWidget *target, HighlightArgs &&args) {
 	new HighlightOverlay(target, std::move(args));
 }
 
+void EnableSmoothScrolling(not_null<QWidget*> widget) {
+	if (!Core::Telega::UseMaterial3Style()) {
+		return;
+	}
+	auto scroll = dynamic_cast<Ui::ScrollArea*>(widget.get());
+	if (!scroll) {
+		for (const auto child : widget->children()) {
+			if ((scroll = dynamic_cast<Ui::ScrollArea*>(child))) {
+				break;
+			}
+		}
+	}
+	if (!scroll) {
+		return;
+	}
+
+	struct State {
+		Ui::Animations::Simple animation;
+		double target = 0.;
+		int applied = 0;
+	};
+	const auto state = scroll->lifetime().make_state<State>();
+	const auto bar = scroll->verticalScrollBar();
+	QObject::connect(bar, &QScrollBar::valueChanged, scroll, [=](int value) {
+		if (value != state->applied) {
+			state->animation.stop();
+		}
+	});
+	QObject::connect(bar, &QScrollBar::rangeChanged, scroll, [=] {
+		state->animation.stop();
+	});
+	scroll->setCustomWheelProcess([=](not_null<QWheelEvent*> event) {
+		const auto delta = event->angleDelta();
+		const auto lines = QApplication::wheelScrollLines();
+		if (event->phase() != Qt::NoScrollPhase || !event->pixelDelta().isNull()
+			|| std::abs(delta.y()) <= std::abs(delta.x())
+			|| event->modifiers() != Qt::NoModifier || anim::Disabled()
+			|| lines <= 0 || !scroll->isEnabled()) {
+			state->animation.stop();
+			return false;
+		}
+		const auto current = bar->value();
+		const auto origin = state->animation.animating() ? state->target : current;
+		const auto step = std::min(double(bar->pageStep()), double(lines) * bar->singleStep());
+		const auto target = std::clamp(origin - delta.y() * step / 120.,
+			double(bar->minimum()), double(bar->maximum()));
+		if (target == current) {
+			state->animation.stop();
+			return false;
+		}
+		state->target = target;
+		state->animation.start([=](double value) {
+			state->applied = int(base::SafeRound(value));
+			bar->setValue(state->applied);
+		}, current, target, 160, anim::easeOutCubic);
+		event->accept();
+		return true;
+	});
+}
+
 void ScrollToWidget(not_null<QWidget*> target) {
 	const auto scrollIn = [&](auto &&scroll) {
 		if (const auto inner = scroll->widget()) {
@@ -494,8 +560,10 @@ QSize Icon::size() const {
 }
 
 not_null<Ui::VerticalLayout*> AddGroupedSettingsContent(
-		not_null<Ui::VerticalLayout*> container) {
-	return container->add(object_ptr<GroupedSettingsContent>(container))->content();
+		not_null<Ui::VerticalLayout*> container,
+		bool fullWidth) {
+	return container->add(object_ptr<GroupedSettingsContent>(
+		container, fullWidth))->content();
 }
 
 bool IsGroupedSettingsContent(not_null<QWidget*> widget) {
@@ -534,7 +602,7 @@ void FinishGroupedSettingsRows(
 		group->paintRequest() | rpl::on_next([=](QRect clip) {
 			auto p = QPainter(group);
 			p.fillRect(clip, style::MaterialTone(
-				st::windowBg->c, st::windowFg->c, .06));
+				st::windowBg->c, st::windowFg->c, .085));
 		}, group->lifetime());
 		for (const auto child : group->findChildren<QWidget*>()) {
 			if (const auto button = dynamic_cast<Ui::SettingsButton*>(child)) {
@@ -585,7 +653,7 @@ void FinishGroupedSettingsRows(
 			outside.addRect(overlay->rect());
 			const auto radius = std::min(
 				material
-					? style::ConvertScale(18)
+					? style::ConvertScale(22)
 					: st::macSettingsRadius,
 				overlay->height() / 2);
 			outside.addRoundedRect(overlay->rect(), radius, radius);

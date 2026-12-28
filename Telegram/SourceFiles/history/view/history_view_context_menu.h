@@ -63,6 +63,14 @@ struct ContextMenuRequest {
 
 [[nodiscard]] const style::PopupMenu &MessageContextMenuStyle();
 
+void AddArchivedMessageActions(
+	not_null<Ui::PopupMenu*> menu,
+	not_null<Window::SessionController*> controller,
+	not_null<HistoryItem*> item,
+	bool allowCopy,
+	bool selected,
+	Fn<void()> toggleSelection);
+
 base::unique_qptr<Ui::PopupMenu> FillContextMenu(
 	not_null<ListWidget*> list,
 	const ContextMenuRequest &request);

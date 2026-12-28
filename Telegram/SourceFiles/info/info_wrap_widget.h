@@ -104,6 +104,7 @@ public:
 
 	[[nodiscard]] rpl::producer<bool> contentTillBottomValue() const;
 	[[nodiscard]] rpl::producer<> contentChanged() const;
+	[[nodiscard]] bool containsSettings() const;
 
 	[[nodiscard]] not_null<Controller*> controller() {
 		return _controller.get();

@@ -12,6 +12,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "settings/sections/settings_information.h"
 #include "settings/sections/settings_main.h"
 #include "settings/settings_common_session.h"
+#include "settings/settings_scroll.h"
+#include "ui/widgets/scroll_area.h"
 #include "ui/ui_utility.h"
 
 namespace Info {
@@ -63,6 +65,7 @@ Widget::Widget(
 		}))
 , _pinnedToTop(_inner->createPinnedToTop(this))
 , _pinnedToBottom(_inner->createPinnedToBottom(this)) {
+	::Settings::EnableSmoothScrolling(scroll().get());
 	_inner->sectionShowOther(
 	) | rpl::on_next([=](Type type) {
 		controller->showSettings(type);

@@ -13,6 +13,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "boxes/premium_limits_box.h"
 #include "boxes/premium_preview_box.h"
 #include "core/application.h"
+#include "core/core_telega_preferences.h"
 #include "core/ui_integration.h"
 #include "data/data_chat_filters.h"
 #include "data/data_folder.h"
@@ -21,6 +22,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_premium_limits.h"
 #include "data/data_session.h"
 #include "history/history.h"
+#include "history/history_item.h"
 #include "lang/lang_keys.h"
 #include "lottie/lottie_icon.h"
 #include "main/main_session.h"
@@ -30,6 +32,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "settings/settings_common_session.h"
 #include "ui/boxes/confirm_box.h"
 #include "ui/layers/generic_box.h"
+#include "ui/style/style_core_scale.h"
+#include "ui/style/style_material.h"
 #include "ui/text/text_utilities.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/box_content_divider.h"
@@ -49,6 +53,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "window/window_session_controller.h"
 
 #include "styles/style_boxes.h"
+#include "styles/style_dialogs.h"
 #include "styles/style_chat_helpers.h"
 #include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
@@ -261,7 +266,9 @@ void FilterRowButton::setState(State state, bool force) {
 void FilterRowButton::setup(
 		const Data::ChatFilter &filter,
 		const QString &status) {
-	resize(width(), st::defaultPeerListItem.height);
+	resize(width(), Core::Telega::UseMaterial3Style()
+		? style::ConvertScale(57)
+		: st::defaultPeerListItem.height);
 
 	_status = status;
 	updateData(filter, true);
@@ -308,8 +315,13 @@ void FilterRowButton::paintEvent(QPaintEvent *e) {
 	auto p = Painter(this);
 
 	const auto over = isOver() || isDown();
+	const auto material = Core::Telega::UseMaterial3Style();
+	if (material) {
+		p.fillRect(e->rect(), style::MaterialTone(
+			st::boxBg->c, st::windowFg->c, over ? .10 : .06));
+	}
 	if (_state == State::Normal) {
-		if (over) {
+		if (over && !material) {
 			p.fillRect(e->rect(), st::windowBgOver);
 		}
 		RippleButton::paintRipple(p, 0, 0);
@@ -336,7 +348,10 @@ void FilterRowButton::paintEvent(QPaintEvent *e) {
 	const auto buttonsLeft = std::min(
 		_add.x(),
 		std::min(_remove.x(), _restore.x()));
-	const auto availableWidth = buttonsLeft - left;
+	const auto colorSkip = (material && _colorIndex && _state == State::Normal)
+		? height() / 3 + 2 * st::contactsCheckPosition.x()
+		: 0;
+	const auto availableWidth = buttonsLeft - left - colorSkip;
 
 	p.setPen(st::contactsNameFg);
 	_title.drawLeftElided(
@@ -352,7 +367,9 @@ void FilterRowButton::paintEvent(QPaintEvent *e) {
 		left,
 		st::contactsPadding.top() + st::contactsStatusTop,
 		width(),
-		_status);
+		material
+			? st::contactsStatusFont->elided(_status, std::max(0, availableWidth))
+			: _status);
 
 	if (_state != State::Suggested) {
 		const auto icon = Ui::LookupFilterIcon(_icon).normal;
@@ -944,8 +961,10 @@ void BuildTopContent(SectionBuilder &builder, rpl::producer<> showFinished) {
 	builder.add([showFinished = std::move(showFinished)](
 			const WidgetContext &ctx) mutable {
 		const auto parent = ctx.container;
-		const auto divider = Ui::CreateChild<Ui::BoxContentDivider>(
-			parent.get());
+		const auto material = Core::Telega::UseMaterial3Style();
+		const auto divider = material
+			? nullptr
+			: Ui::CreateChild<Ui::BoxContentDivider>(parent.get());
 		const auto verticalLayout = parent->add(
 			object_ptr<Ui::VerticalLayout>(parent.get()));
 
@@ -974,10 +993,12 @@ void BuildTopContent(SectionBuilder &builder, rpl::producer<> showFinished) {
 			st::settingsFilterDividerLabelPadding,
 			style::al_top)->setTryMakeSimilarLines(true);
 
-		verticalLayout->geometryValue(
-		) | rpl::on_next([=](const QRect &r) {
-			divider->setGeometry(r);
-		}, divider->lifetime());
+		if (divider) {
+			verticalLayout->geometryValue(
+			) | rpl::on_next([=](const QRect &r) {
+				divider->setGeometry(r);
+			}, divider->lifetime());
+		}
 
 		return SectionBuilder::WidgetToAdd{};
 	});
@@ -987,17 +1008,30 @@ void BuildFoldersListSection(
 		SectionBuilder &builder,
 		not_null<FoldersState*> state) {
 	builder.addSkip();
-	builder.addSubsectionTitle(tr::lng_filters_subtitle());
+	if (!Core::Telega::UseMaterial3Style()) {
+		builder.addSubsectionTitle(tr::lng_filters_subtitle());
+	}
 
 	builder.add([=](const WidgetContext &ctx) {
+		const auto material = Core::Telega::UseMaterial3Style();
+		Ui::VerticalLayout *rows = ctx.container;
+		if (material) {
+			AddGroupedSettingsHeader(ctx.container, tr::lng_filters_subtitle()
+			)->setAttribute(Qt::WA_TransparentForMouseEvents);
+			rows = AddGroupedSettingsRows(ctx.container);
+		}
 		const auto wrap = SetupFoldersList(
 			ctx.controller,
-			ctx.container,
+			rows,
 			state,
 			ctx.highlights);
+		if (material) {
+			FinishGroupedSettingsRows(wrap, &st::boxBg);
+			FinishGroupedSettingsRows(rows, &st::boxBg);
+		}
 		SetupRecommendedSection(
 			ctx.controller,
-			ctx.container,
+			rows,
 			state,
 			ctx.highlights,
 			wrap);
@@ -1208,6 +1242,223 @@ void BuildViewSection(SectionBuilder &builder) {
 	});
 }
 
+class FoldersPreview final : public Ui::RpWidget {
+public:
+	FoldersPreview(QWidget *parent, not_null<Window::SessionController*> controller);
+
+private:
+	int resizeGetHeight(int newWidth) override;
+	void paintEvent(QPaintEvent *e) override;
+
+	const not_null<Window::SessionController*> _controller;
+	base::flat_map<PeerId, Ui::PeerUserpicView> _avatars;
+};
+
+FoldersPreview::FoldersPreview(
+		QWidget *parent,
+		not_null<Window::SessionController*> controller)
+: RpWidget(parent)
+, _controller(controller) {
+	const auto &session = controller->session();
+	rpl::merge(
+		session.data().chatsListChanges() | rpl::to_empty,
+		session.data().chatListEntryRefreshes() | rpl::to_empty,
+		session.data().chatsFilters().changed(),
+		controller->activeChatsFilter() | rpl::to_empty,
+		session.downloaderTaskFinished(),
+		style::PaletteChanged()
+	) | rpl::on_next([=] { update(); }, lifetime());
+	setAttribute(Qt::WA_TransparentForMouseEvents);
+}
+
+int FoldersPreview::resizeGetHeight(int newWidth) {
+	return newWidth * 420 / 490;
+}
+
+void FoldersPreview::paintEvent(QPaintEvent *e) {
+	if (width() <= 0) {
+		return;
+	}
+	auto p = QPainter(this);
+	const auto scale = width() / 490.;
+	p.scale(scale, scale);
+	p.setRenderHint(QPainter::Antialiasing);
+	const auto background = st::boxBg->c;
+	const auto surface = style::MaterialTone(background, st::windowFg->c, .06);
+	const auto selected = style::MaterialTone(background, st::windowActiveTextFg->c, .25);
+	const auto card = [&](QRect area, int radius, QColor color) {
+		p.setPen(Qt::NoPen);
+		p.setBrush(color);
+		p.drawRoundedRect(area, radius, radius);
+	};
+	const auto label = [&](QRect area, const QString &value, QColor color,
+			int size, bool bold = false, int align = Qt::AlignLeft) {
+		auto font = st::normalFont->f;
+		font.setPixelSize(size);
+		font.setBold(bold);
+		p.setFont(font);
+		p.setPen(color);
+		p.drawText(area, align | Qt::AlignVCenter,
+			QFontMetrics(font).elidedText(value, Qt::ElideRight, area.width()));
+	};
+	const auto icon = [&](QRect area, const style::icon &glyph, QColor color) {
+		p.save();
+		p.translate(area.x(), area.y());
+		const auto factor = area.width() / float64(glyph.width());
+		p.scale(factor, factor);
+		glyph.paint(p, 0, 0, glyph.width(), color);
+		p.restore();
+	};
+
+	card(QRect(0, 0, 490, 420), 18, st::windowBg->c);
+	card(QRect(6, 6, 478, 408), 13, background);
+	card(QRect(10, 10, 40, 399), 12, surface);
+	card(QRect(58, 10, 260, 23), 11, surface);
+	icon(QRect(65, 16, 11, 11), st::menuIconSearch, st::windowSubTextFg->c);
+	label(QRect(81, 10, 225, 23), tr::lng_dlg_filter(tr::now),
+		st::windowSubTextFg->c, 9);
+	card(QRect(324, 10, 156, 25), 9, surface);
+
+	auto &data = _controller->session().data();
+	auto &filters = data.chatsFilters();
+	const auto active = _controller->activeChatsFilterCurrent();
+	const auto &list = filters.list();
+	const auto activeFilter = ranges::find(list, active, &Data::ChatFilter::id);
+	const auto validFilter = active && activeFilter != end(list);
+	auto railY = 16;
+	const auto railItem = [&](const QString &name, const style::icon &glyph,
+			bool chosen, QColor color) {
+		if (chosen) {
+			card(QRect(12, railY, 36, 34), 8, selected);
+		}
+		icon(QRect(23, railY + 2, 14, 14), glyph, color);
+		label(QRect(12, railY + 17, 36, 13), name, color, 8, chosen, Qt::AlignHCenter);
+		railY += 36;
+	};
+	railItem(tr::lng_filters_all_short(tr::now), st::menuIconChats,
+		!validFilter, st::windowActiveTextFg->c);
+	for (const auto &filter : list) {
+		if (!filter.id()) {
+			continue;
+		}
+		if (railY + 34 > 408) {
+			break;
+		}
+		const auto color = filter.colorIndex()
+			? Ui::EmptyUserpic::UserpicColor(*filter.colorIndex()).color2->c
+			: st::windowSubTextFg->c;
+		railItem(filter.title().text.text, *Ui::LookupFilterIcon(
+			Ui::ComputeFilterIcon(filter)).normal, filter.id() == active, color);
+	}
+
+	const auto chats = validFilter ? filters.chatsList(active) : data.chatsList();
+	auto current = static_cast<History*>(nullptr);
+	const auto name = [](not_null<History*> history) {
+		return history->peer->isSelf()
+			? tr::lng_saved_messages(tr::now)
+			: history->chatListName();
+	};
+	const auto message = [](HistoryItem *item) {
+		return item ? TextUtilities::SingleLine(item->notificationText().text) : QString();
+	};
+	const auto &entries = chats->indexed()->all();
+	for (const auto &entry : entries) {
+		if (const auto history = entry->history()) {
+			if (!current || history->peer->isSelf()) {
+				current = history;
+			}
+			if (history->peer->isSelf()) {
+				break;
+			}
+		}
+	}
+	auto rowY = 39;
+	for (const auto &entry : entries) {
+		if (rowY + 39 > 405) {
+			break;
+		}
+		const auto history = entry->history();
+		if (!history && !entry->entry()->asFolder()) {
+			continue;
+		}
+		card(QRect(58, rowY, 260, 38), 6, (history && history == current) ? selected : surface);
+		if (history && !history->peer->isSelf()) {
+			history->peer->paintUserpic(p, _avatars[history->peer->id], 63, rowY + 5, 28);
+		} else {
+			card(QRect(63, rowY + 5, 28, 28), 14, selected);
+			icon(QRect(69, rowY + 11, 16, 16), history
+				? st::menuIconSavedMessages : st::menuIconArchive,
+				st::windowActiveTextFg->c);
+		}
+		label(QRect(97, rowY + 3, 208, 15),
+			history ? name(history) : tr::lng_archived_name(tr::now),
+			st::windowFg->c, 11, true);
+		label(QRect(97, rowY + 19, 185, 15),
+			history ? message(history->chatListMessage()) : QString(),
+			st::windowSubTextFg->c, 9);
+		if (history && history->unreadCount() > 0) {
+			card(QRect(286, rowY + 18, 27, 15), 7, selected);
+			label(QRect(287, rowY + 18, 25, 15),
+				QString::number(history->unreadCount()), st::windowFg->c,
+				8, true, Qt::AlignHCenter);
+		}
+		rowY += 39;
+	}
+	label(QRect(333, 10, 138, 25),
+		current ? name(current) : tr::lng_filters_all_short(tr::now),
+		st::windowFg->c, 10, true);
+	if (current) {
+		const auto item = current->chatListMessage();
+		const auto preview = message(item);
+		if (!preview.isEmpty()) {
+			card(QRect(331, 338, 142, 31), 10, item->out() ? selected : surface);
+			label(QRect(338, 338, 128, 31), preview, st::windowFg->c, 10);
+		}
+	}
+	card(QRect(324, 382, 156, 26), 12, surface);
+	icon(QRect(459, 390, 11, 11), st::menuIconSend, st::windowSubTextFg->c);
+}
+
+class FoldersLayout final : public Ui::RpWidget {
+public:
+	FoldersLayout(QWidget *parent, not_null<Window::SessionController*> controller)
+	: RpWidget(parent)
+	, _list(Ui::CreateChild<Ui::VerticalLayout>(this))
+	, _preview(Ui::CreateChild<FoldersPreview>(this, controller)) {
+		_list->heightValue() | rpl::on_next([=] {
+			Ui::PostponeCall(this, [=] { resizeToWidth(width()); });
+		}, lifetime());
+	}
+
+	[[nodiscard]] not_null<Ui::VerticalLayout*> list() const {
+		return _list;
+	}
+
+private:
+	int resizeGetHeight(int newWidth) override {
+		if (newWidth <= 0) {
+			return 0;
+		}
+		const auto inset = style::ConvertScale(10);
+		const auto available = std::max(1, newWidth - 2 * inset);
+		const auto gap = style::ConvertScale(14);
+		const auto split = available >= style::ConvertScale(620);
+		const auto leftWidth = split ? (available - gap) * 43 / 100 : available;
+		const auto previewWidth = split ? available - gap - leftWidth : available;
+		_list->resizeToWidth(leftWidth);
+		_preview->resizeToWidth(previewWidth);
+		const auto top = style::ConvertScale(8);
+		_list->moveToLeft(inset, top, newWidth);
+		const auto previewTop = split ? top : top + _list->height() + gap;
+		_preview->moveToLeft(split ? inset + leftWidth + gap : inset,
+			previewTop, newWidth);
+		return std::max(top + _list->height(), previewTop + _preview->height()) + inset;
+	}
+
+	const not_null<Ui::VerticalLayout*> _list;
+	const not_null<FoldersPreview*> _preview;
+};
+
 class Folders : public Section<Folders> {
 public:
 	Folders(
@@ -1248,7 +1499,11 @@ rpl::producer<QString> Folders::title() {
 void Folders::setupContent() {
 	controller()->session().data().chatsFilters().requestSuggested();
 
-	const auto content = Ui::CreateChild<Ui::VerticalLayout>(this);
+	const auto layout = Core::Telega::UseMaterial3Style()
+		? Ui::CreateChild<FoldersLayout>(this, controller())
+		: nullptr;
+	const auto content = layout ? layout->list().get()
+		: Ui::CreateChild<Ui::VerticalLayout>(this);
 	const auto state = _state;
 
 	const SectionBuildMethod buildMethod = [state](
@@ -1289,7 +1544,7 @@ void Folders::setupContent() {
 
 	build(content, buildMethod);
 
-	Ui::ResizeFitChild(this, content);
+	Ui::ResizeFitChild(this, layout ? static_cast<Ui::RpWidget*>(layout) : content);
 }
 
 void Folders::showFinished() {

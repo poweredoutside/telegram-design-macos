@@ -108,7 +108,10 @@ public:
 		TimeId maxDate,
 		bool revoke);
 
-	void deleteMessages(const MessageIdsList &ids, bool revoke);
+	void deleteMessages(
+		const MessageIdsList &ids,
+		bool revoke,
+		std::optional<bool> keepLocal = std::nullopt);
 
 	int sendRequest(
 		not_null<History*> history,

@@ -94,6 +94,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/core_telega_preferences.h"
 #include "base/platform/base_platform_info.h"
 #include "info/channel_statistics/earn/earn_icons.h"
+#include "data/data_media_types.h"
+#include "data/data_message_archive.h"
+#include "lang/lang_instance.h"
 #include "lang/lang_keys.h"
 #include "main/main_app_config.h"
 #include "main/main_domain.h"
@@ -152,6 +155,21 @@ base::options::toggle OptionExternalMediaViewer({
 	.name = "External media viewer",
 	.description = "Use system media viewer instead of the internal one.",
 });
+
+[[nodiscard]] bool BlockSingleView(
+		not_null<SessionController*> controller,
+		HistoryItem *item) {
+	if (!item || item->out() || !item->media()
+		|| !item->media()->ttlSecondsSingleView()
+		|| item->history()->owner().messageArchive().enabled(
+			Data::ArchiveOption::OpenOnce)) {
+		return false;
+	}
+	controller->showToast(Lang::GetInstance().id().startsWith(u"ru"_q)
+		? u"Просмотр одноразовых сообщений выключен в настройках Telega Desktop."_q
+		: u"View-once messages are disabled in Telega Desktop settings."_q);
+	return true;
+}
 
 [[nodiscard]] bool HasSavingRestriction(HistoryItem *item) {
 	return item
@@ -3464,8 +3482,9 @@ void SessionController::cancelUploadLayer(not_null<HistoryItem*> item) {
 void SessionController::showSection(
 		std::shared_ptr<SectionMemento> memento,
 		const SectionShow &params) {
-	if (!params.thirdColumn
-		&& !params.forbidLayer
+	const auto info = dynamic_cast<Info::Memento*>(memento.get());
+	const auto settingsLayer = info && info->requiresSettingsLayer();
+	if ((settingsLayer || (!params.thirdColumn && !params.forbidLayer))
 		&& widget()->showSectionInExistingLayer(memento.get(), params)) {
 		return;
 	}
@@ -3667,7 +3686,9 @@ void SessionController::openPhoto(
 		MessageContext message,
 		const Data::StoriesContext *stories) {
 	const auto item = session().data().message(message.id);
-	if (openSharedStory(item) || openFakeItemStory(message.id, stories)) {
+	if (BlockSingleView(this, item)
+		|| openSharedStory(item)
+		|| openFakeItemStory(message.id, stories)) {
 		return;
 	}
 	const auto origin = item
@@ -3707,7 +3728,9 @@ void SessionController::openDocument(
 		std::optional<TimeId> videoTimestampOverride,
 		Fn<void()> opened) {
 	const auto item = session().data().message(message.id);
-	if (openSharedStory(item) || openFakeItemStory(message.id, stories)) {
+	if (BlockSingleView(this, item)
+		|| openSharedStory(item)
+		|| openFakeItemStory(message.id, stories)) {
 		return;
 	} else if (showInMediaView) {
 		if (OptionExternalMediaViewer.value()

@@ -12,6 +12,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/call_delayed.h"
 #include "base/unixtime.h"
 #include "api/api_telega_badges.h"
+#include "api/api_telega_moderation.h"
 #include "base/platform/base_platform_info.h"
 #include "boxes/add_contact_box.h"
 #include "calls/calls_instance.h"
@@ -40,6 +41,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "info/profile/info_profile_values.h"
 #include "info/info_controller.h"
 #include "info/info_memento.h"
+#include "lang/lang_instance.h"
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
 #include "mainwidget.h"
@@ -96,14 +98,6 @@ constexpr auto kHeaderInnerPadding = 4;
 constexpr auto kHeaderAvatar = 32;
 constexpr auto kHeaderAvatarGap = 8;
 constexpr auto kHeaderTitlePadding = 14;
-constexpr auto kTelegaTitleBadgeSize = 15;
-constexpr auto kTelegaTitleBadgeGap = 3;
-
-std::optional<Api::TelegaBadges::Type> TelegaTitleBadge(PeerData *peer) {
-	return (peer && peer->isUser())
-		? Api::TelegaBadges::CurrentType(peerToUser(peer->id))
-		: std::nullopt;
-}
 
 int TopBarHeight() {
 	return Core::Telega::UseMaterial3Style()
@@ -255,13 +249,24 @@ TopBarWidget::TopBarWidget(
 	}
 
 	const auto mac = Core::Telega::UseMacOSStyle();
+	if (Core::Telega::UseMaterial3Style()) {
+		const auto title = Lang::GetInstance().id().startsWith(u"ru"_q)
+			? u"Снимок"_q
+			: u"Snapshot"_q;
+		_snapshot.create(this, rpl::single(title), st::defaultActiveButton);
+		_snapshot->setTextTransform(Ui::RoundButtonTextTransform::ToUpper);
+		_snapshot->setFullRadius(true);
+		_snapshot->setClickedCallback([=] { _snapshotSelection.fire({}); });
+		_snapshot->setWidthChangedCallback([=] { updateControlsGeometry(); });
+		_snapshot->hide();
+	}
 	const auto transform = mac
 		? Ui::RoundButtonTextTransform::NoTransform
 		: Ui::RoundButtonTextTransform::ToUpper;
 	for (const auto button : {
 			_clear.data(), _forward.data(), _sendNow.data(), _delete.data() }) {
 		button->setTextTransform(transform);
-		if (mac) {
+		if (mac || Core::Telega::UseMaterial3Style()) {
 			button->setFullRadius(true);
 		}
 	}
@@ -655,9 +660,11 @@ int TopBarWidget::resizeGetHeight(int newWidth) {
 }
 
 bool TopBarWidget::usesFloatingChatHeader() const {
-	return _floatingHeader
-		&& _activeChat.section == Section::History
-		&& _activeChat.key.peer();
+	const auto peer = _activeChat.key.peer();
+	return _floatingHeader && peer
+		&& (_activeChat.section == Section::History
+			|| (_activeChat.section == Section::Replies && _activeChat.key.topic())
+			|| (_activeChat.section == Section::ChatsList && peer->isForum()));
 }
 
 QRect TopBarWidget::floatingTitleRect() const {
@@ -668,10 +675,14 @@ QRect TopBarWidget::floatingTitleRect() const {
 			+ style::ConvertScale(kHeaderBubbleGap));
 	const auto available = std::max(0, width() - left - _rightTaken);
 	const auto peer = titleNamePeer();
-	const auto titleBadgeWidth = TelegaTitleBadge(peer)
-		? (style::ConvertScale(kTelegaTitleBadgeSize)
-			+ style::ConvertScale(kTelegaTitleBadgeGap))
+	const auto topic = _activeChat.key.topic();
+	const auto topicWidth = topic
+		? std::max(topic->chatListNameText().maxWidth(),
+			st::dialogsTextFont->width(_customTitleText))
 		: 0;
+	const auto titleBadgeWidth = Ui::TelegaBadgesForPeer(peer).width(available);
+	const auto moderationWidth = _telegaModerationText.isEmpty() ? 0
+		: st::semiboldFont->width(_telegaModerationText) + style::ConvertScale(12);
 	const auto preferred = (peer && peer->businessBot())
 		? available
 		: (_leftTaken - left)
@@ -679,9 +690,10 @@ QRect TopBarWidget::floatingTitleRect() const {
 			+ std::max({
 				style::ConvertScale(160),
 				_titlePeerText.maxWidth(),
+				topicWidth,
 				peer ? st::msgNameStyle.font->width(
 					TopBarNameText(peer, _activeChat))
-						+ style::ConvertScale(20) + titleBadgeWidth
+						+ style::ConvertScale(20) + titleBadgeWidth + moderationWidth
 					: 0,
 			});
 	return QRect(
@@ -697,11 +709,14 @@ void TopBarWidget::paintFloatingHeader(
 		QRect title,
 		QRect selection,
 		int slide) {
-	Window::Theme::ObserveLiveWallpaper(this);
-	const auto tint = st::topBarBg->c;
-	const auto content = _controller->content();
-	const auto origin = pos() - QPoint(0, content->backgroundFromY());
+	const auto topicList = _activeChat.section == Section::ChatsList;
+	const auto tint = (topicList ? st::dialogsBg : st::topBarBg)->c;
 	const auto paintBackground = [&](QPainter &target, QRect area) {
+		if (topicList) {
+			return;
+		}
+		const auto content = _controller->content();
+		const auto origin = pos() - QPoint(0, content->backgroundFromY());
 		target.save();
 		target.translate(-origin);
 		Window::SectionWidget::PaintBackground(
@@ -712,20 +727,38 @@ void TopBarWidget::paintFloatingHeader(
 			_controller->isGifPausedAtLeastFor(Window::GifPauseReason::Any));
 		target.restore();
 	};
+	if (!topicList) {
+		Window::Theme::ObserveLiveWallpaper(this);
+	}
 	if (Core::Telega::UseMaterial3Style() || Core::Telega::UseWindows11Style()) {
 		p.fillRect(clip, tint);
 		paintBackground(p, clip);
 		const auto x = style::ConvertScale(8);
 		const auto y = style::ConvertScale(4);
-		const auto area = QRect(0, slide, width(), TopBarHeight())
-			.marginsRemoved({ x, y, x, y });
+		const auto peer = _activeChat.key.peer();
+		const auto attachedBot = Core::Telega::UseMaterial3Style()
+			&& selection.isEmpty() && peer && peer->businessBot();
+		const auto area = !selection.isEmpty()
+			? selection
+			: QRect(0, slide, width(), TopBarHeight())
+				.marginsRemoved({ x, y, x, attachedBot ? 0 : y });
 		const auto radius = Core::Telega::UseWindows11Style()
 			? area.height() / 2.
 			: style::ConvertScale(18);
 		auto panel = QPainterPath();
 		panel.addRoundedRect(area, radius, radius);
 		auto hq = PainterHighQualityEnabler(p);
-		p.fillPath(panel, st::topBarBg);
+		if (Core::Telega::UseMaterial3Style()) {
+			p.fillPath(panel, style::MaterialTone(tint, st::windowActiveTextFg->c, .07));
+			if (attachedBot) {
+				p.fillRect(QRectF(area).adjusted(0, area.height() / 2., 0, 0),
+					style::MaterialTone(tint, st::windowActiveTextFg->c, .07));
+			} else {
+				p.strokePath(panel, QPen(style::MaterialTone(tint, st::windowFg->c, .19)));
+			}
+		} else {
+			p.fillPath(panel, st::topBarBg);
+		}
 		return;
 	}
 	const auto glass = Window::Theme::GlassStyle();
@@ -772,6 +805,7 @@ void TopBarWidget::paintFloatingHeader(
 }
 
 void TopBarWidget::paintEvent(QPaintEvent *e) {
+	_telegaVerificationRect = QRect();
 	if (_animatingMode) {
 		return;
 	}
@@ -794,7 +828,7 @@ void TopBarWidget::paintEvent(QPaintEvent *e) {
 		&& _activeChat.key.peer()
 		&& !_chooseForReportReason
 		&& slidingTop < 0;
-	const auto selection = _floatingHeader
+	const auto selection = (_floatingHeader || Core::Telega::UseMaterial3Style())
 		&& !_chooseForReportReason
 		&& selectedButtonsTop > -TopBarHeight()
 		&& selectedButtonsTop >= searchFieldTop
@@ -809,6 +843,17 @@ void TopBarWidget::paintEvent(QPaintEvent *e) {
 	if (floating || roundedPanel || !selection.isEmpty()) {
 		paintFloatingHeader(
 			p, e->rect(), title, selection, slidingTop + TopBarHeight());
+	} else if (Core::Telega::UseMaterial3Style() && _activeChat.key.folder()) {
+		p.fillRect(e->rect(), st::dialogsBg);
+		const auto x = style::ConvertScale(6);
+		const auto y = style::ConvertScale(3);
+		const auto area = QRect(0, 0, width(), TopBarHeight())
+			.marginsRemoved({ x, y, x, y });
+		const auto radius = area.height() / 2.;
+		auto quality = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		p.setBrush(style::MaterialTone(st::dialogsBg->c, st::windowFg->c, .085));
+		p.drawRoundedRect(area, radius, radius);
 	} else {
 		p.fillRect(QRect(0, 0, width(), TopBarHeight()), st::topBarBg);
 	}
@@ -849,21 +894,17 @@ void TopBarWidget::paintTopBar(Painter &p, QRect floatingTitle) {
 		}
 	}
 	auto statuswidth = namewidth;
-	const auto paintTelegaPrefix = [&](
-			std::optional<Api::TelegaBadges::Type> badge,
-			int centerY) {
-		const auto side = style::ConvertScale(kTelegaTitleBadgeSize);
-		if (!badge || namewidth < 3 * side) {
-			return;
-		}
-		Ui::PaintTelegaBadge(
+	const auto paintTelegaPrefix = [&](PeerData *peer, int centerY) {
+		const auto badges = Ui::TelegaBadgesForPeer(peer);
+		_telegaVerificationRect = badges.paint(
 			p,
-			style::rtlrect(nameleft, centerY - side / 2, side, side, width()),
-			*badge,
+			{ nameleft, centerY },
+			namewidth,
+			width(),
 			st::dialogsNameFg->c);
-		const auto prefix = side + style::ConvertScale(kTelegaTitleBadgeGap);
-		nameleft += prefix;
-		namewidth -= prefix;
+		const auto skip = badges.width(namewidth);
+		nameleft += skip;
+		namewidth -= skip;
 	};
 
 	if (_chooseForReportReason) {
@@ -908,7 +949,8 @@ void TopBarWidget::paintTopBar(Painter &p, QRect floatingTitle) {
 				st::historyStatusFgTyping,
 				now)) {
 			p.setPen(st::historyStatusFg);
-			p.drawTextLeft(nameleft, statustop, width(), _customTitleText);
+			p.drawTextLeft(nameleft, statustop, width(),
+				st::dialogsTextFont->elided(_customTitleText, namewidth));
 		}
 	} else if (folder
 		|| (peer
@@ -938,12 +980,11 @@ void TopBarWidget::paintTopBar(Painter &p, QRect floatingTitle) {
 		const auto opacity = folder ? _titleShownRatio : 1.;
 		if (opacity > 0.) {
 			const auto textWidth = st::historySavedFont->width(text);
-			const auto ownBadge = (peer && peer->isSelf()
-				&& !folder && _activeChat.section == Section::History)
-				? TelegaTitleBadge(peer)
-				: std::nullopt;
 			p.setOpacity(opacity);
-			paintTelegaPrefix(ownBadge, height() / 2);
+			if (peer && peer->isSelf() && !folder
+				&& _activeChat.section == Section::History) {
+				paintTelegaPrefix(peer, height() / 2);
+			}
 			if (namewidth < textWidth) {
 				text = st::historySavedFont->elided(text, namewidth);
 			}
@@ -998,9 +1039,30 @@ void TopBarWidget::paintTopBar(Painter &p, QRect floatingTitle) {
 			nameleft += skip + st::dialogsChatTypeSkip;
 			namewidth -= skip + st::dialogsChatTypeSkip;
 		}
-		paintTelegaPrefix(
-			TelegaTitleBadge(namePeer),
-			nametop + st::msgNameStyle.font->height / 2);
+		const auto centerY = nametop + st::msgNameStyle.font->height / 2;
+		if (!topic) {
+			paintTelegaPrefix(namePeer, centerY);
+		}
+		if (!_telegaModerationText.isEmpty()) {
+			const auto gap = style::ConvertScale(6);
+			const auto available = namewidth - gap - style::ConvertScale(24);
+			const auto font = st::semiboldFont;
+			auto mark = _telegaModerationText;
+			if (font->width(mark) > available) {
+				mark = mark.section(u" · "_q, -1);
+			}
+			if (font->width(mark) > available) {
+				mark = u"!"_q;
+			}
+			const auto markWidth = font->width(mark);
+			if (markWidth <= available) {
+				p.setFont(font);
+				p.setPen(st::attentionButtonFg);
+				p.drawTextLeft(nameleft, nametop, width(), mark);
+				nameleft += markWidth + gap;
+				namewidth -= markWidth + gap;
+			}
+		}
 		const auto history = _activeChat.key.history();
 		const auto badgeWidth = _titleBadge.drawGetWidth(p, {
 			.peer = namePeer,
@@ -1175,6 +1237,16 @@ void TopBarWidget::mousePressEvent(QMouseEvent *e) {
 		&& (!usesFloatingChatHeader()
 			|| (!_searchMode && myrtlrect(floatingTitleRect()).contains(e->pos())));
 	if (handleClick) {
+		if (_telegaVerificationRect.contains(e->pos())) {
+			if (const auto peer = titleNamePeer(); Api::TelegaBadges::IsVerified(peer)) {
+				_controller->show(Ui::MakeInformBox({
+					.text = peer->name() + u"\n\n"_q
+						+ Ui::TelegaVerificationDescription(),
+					.title = Ui::TelegaVerificationTitle(),
+				}));
+				return;
+			}
+		}
 		const auto archiveTop = (_activeChat.section == Section::ChatsList)
 			&& _activeChat.key.folder();
 		if ((_animatingMode && _back->rect().contains(e->pos()))
@@ -1242,6 +1314,21 @@ void TopBarWidget::setActiveChat(
 		!= activeChat.key.history());
 
 	_activeChat = activeChat;
+	if (peerChanged || topicChanged) {
+		_telegaModerationText.clear();
+		_telegaModerationWatch.reset();
+		if (const auto peer = _activeChat.key.peer(); peer
+			&& !_activeChat.key.topic() && !peer->session().isTestMode()
+			&& Api::TelegaModeration::Available()) {
+			_telegaModerationWatch = std::make_unique<QObject>();
+			Api::TelegaModeration::Watch(_telegaModerationWatch.get(),
+				Api::TelegaModeration::PeerKey(peer->id),
+				[=](Api::TelegaModeration::Mark mark) {
+					_telegaModerationText = Api::TelegaModeration::MarkText(mark);
+					update();
+				});
+		}
+	}
 	_titlePeerText.clear();
 	_back->clearState();
 	update();
@@ -1514,13 +1601,19 @@ void TopBarWidget::updateControlsGeometry() {
 	const auto floatingLeft = edge + (_back->isHidden()
 		? 0
 		: bubble + style::ConvertScale(kHeaderBubbleGap));
-	auto buttonsLeft = st::topBarActionSkip
+	const auto material = Core::Telega::UseMaterial3Style();
+	const auto inset = material ? style::ConvertScale(6) : 0;
+	auto buttonsLeft = st::topBarActionSkip + inset
 		+ (_controller->adaptive().isOneColumn() ? 0 : st::lineWidth);
 	auto buttonsWidth = (_forward->isHidden() ? 0 : _forward->contentWidth())
 		+ (_sendNow->isHidden() ? 0 : _sendNow->contentWidth())
 		+ (_delete->isHidden() ? 0 : _delete->contentWidth())
 		+ _clear->width();
-	buttonsWidth += buttonsLeft + st::topBarActionSkip * 3;
+	buttonsWidth += buttonsLeft + inset + st::topBarActionSkip * 3;
+	const auto showSnapshot = _snapshot && !_snapshot->isHidden();
+	if (showSnapshot) {
+		buttonsWidth += _snapshot->contentWidth() + st::topBarActionSkip;
+	}
 
 	auto widthLeft = std::min(
 		width() - buttonsWidth,
@@ -1529,6 +1622,9 @@ void TopBarWidget::updateControlsGeometry() {
 	_forward->setFullWidth(buttonFullWidth);
 	_sendNow->setFullWidth(buttonFullWidth);
 	_delete->setFullWidth(buttonFullWidth);
+	if (showSnapshot) {
+		_snapshot->setFullWidth(buttonFullWidth);
+	}
 
 	selectedButtonsTop += (height() - _forward->height()) / 2;
 
@@ -1543,7 +1639,13 @@ void TopBarWidget::updateControlsGeometry() {
 	}
 
 	_delete->moveToLeft(buttonsLeft, selectedButtonsTop);
-	{
+	if (showSnapshot) {
+		if (!_delete->isHidden()) {
+			buttonsLeft += _delete->width() + st::topBarActionSkip;
+		}
+		_snapshot->moveToLeft(buttonsLeft, selectedButtonsTop);
+	}
+	if (!material) {
 		const auto large = st::topBarActionButtonLargeRadius;
 		const auto &buttonSt = st::defaultActiveButton;
 		const auto small = buttonSt.radius
@@ -1573,7 +1675,7 @@ void TopBarWidget::updateControlsGeometry() {
 			button->setCornerRadii(left, right, left, right);
 		}
 	}
-	_clear->moveToRight(st::topBarActionSkip, selectedButtonsTop);
+	_clear->moveToRight(st::topBarActionSkip + inset, selectedButtonsTop);
 
 	if (_floatingHeader) {
 		_back->resize(
@@ -1763,6 +1865,10 @@ void TopBarWidget::updateControlsVisibility() {
 	_delete->setVisible(_canDelete && visible);
 	_forward->setVisible(_canForward && visible);
 	_sendNow->setVisible(_canSendNow && visible);
+	if (_snapshot) {
+		_snapshot->setVisible(visible && _canSnapshot
+			&& _activeChat.section == Section::History);
+	}
 
 
 	const auto isOneColumn = _controller->adaptive().isOneColumn();
@@ -1913,16 +2019,18 @@ void TopBarWidget::updateMembersShowArea() {
 }
 
 bool TopBarWidget::showSelectedState() const {
-	return (_selectedCount > 0)
-		&& (_canDelete || _canForward || _canSendNow);
+	return (_selectedCount > 0);
 }
 
 void TopBarWidget::showSelected(SelectedState state) {
 	auto canDelete = (state.count > 0 && state.count == state.canDeleteCount);
 	auto canForward = (state.count > 0 && state.count == state.canForwardCount);
 	auto canSendNow = (state.count > 0 && state.count == state.canSendNowCount);
-	auto count = (!canDelete && !canForward && !canSendNow) ? 0 : state.count;
+	auto canSnapshot = _snapshot && state.count > 0
+		&& state.count == state.canSnapshotCount;
+	const auto count = state.count;
 	if (_selectedCount == count
+		&& _canSnapshot == canSnapshot
 		&& _canDelete == canDelete
 		&& _canForward == canForward
 		&& _canSendNow == canSendNow) {
@@ -1932,26 +2040,35 @@ void TopBarWidget::showSelected(SelectedState state) {
 		// Don't change the visible buttons if the selection is cancelled.
 		canDelete = _canDelete;
 		canForward = _canForward;
+		canSnapshot = _canSnapshot;
 		canSendNow = _canSendNow;
 	}
 
 	const auto wasSelectedState = showSelectedState();
-	const auto visibilityChanged = (_canDelete != canDelete)
+	const auto visibilityChanged = (_canSnapshot != canSnapshot)
+		|| (_canDelete != canDelete)
 		|| (_canForward != canForward)
 		|| (_canSendNow != canSendNow);
 	_selectedCount = count;
 	_canDelete = canDelete;
 	_canForward = canForward;
+	_canSnapshot = canSnapshot;
 	_canSendNow = canSendNow;
 	const auto nowSelectedState = showSelectedState();
 	if (nowSelectedState) {
 		_forward->setNumbersText(_selectedCount);
 		_sendNow->setNumbersText(_selectedCount);
 		_delete->setNumbersText(_selectedCount);
+		if (_snapshot) {
+			_snapshot->setNumbersText(_selectedCount);
+		}
 		if (!wasSelectedState) {
 			_forward->finishNumbersAnimation();
 			_sendNow->finishNumbersAnimation();
 			_delete->finishNumbersAnimation();
+			if (_snapshot) {
+				_snapshot->finishNumbersAnimation();
+			}
 		}
 	}
 	if (visibilityChanged

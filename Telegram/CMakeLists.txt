@@ -34,6 +34,12 @@ endif()
 math(EXPR telega_update_version "10000000 + ${CMAKE_MATCH_1} * 1000000 + ${CMAKE_MATCH_2} * 1000 + ${CMAKE_MATCH_3}")
 string(REPLACE "." "," telega_file_version_numbers "${telega_version}")
 configure_file(cmake/telega_version.h.in gen/telega_version.h @ONLY)
+set(TELEGA_COMPLAINTS_URL "$ENV{TELEGA_COMPLAINTS_URL}" CACHE STRING "Telega complaints HTTPS base URL")
+string(REGEX REPLACE "/+$" "" telega_complaints_url "${TELEGA_COMPLAINTS_URL}")
+if (telega_complaints_url AND NOT telega_complaints_url MATCHES "^https://[a-zA-Z0-9.-]+(:[0-9]+)?(/[a-zA-Z0-9._/-]+)?$")
+    message(FATAL_ERROR "TELEGA_COMPLAINTS_URL must be an HTTPS base URL.")
+endif()
+configure_file(cmake/telega_complaints.h.in gen/telega_complaints.h @ONLY)
 
 include(cmake/telegram_options.cmake)
 if (DESKTOP_APP_SPECIAL_TARGET STREQUAL "win64")
@@ -287,6 +293,8 @@ PRIVATE
     api/api_stories.h
     api/api_suggest_post.cpp
     api/api_suggest_post.h
+    api/api_telega_moderation.cpp
+    api/api_telega_moderation.h
     api/api_telega_badges.cpp
     api/api_telega_badges.h
     api/api_text_entities.cpp
@@ -1333,6 +1341,8 @@ PRIVATE
     history/view/history_view_element.h
     history/view/history_view_emoji_interactions.cpp
     history/view/history_view_emoji_interactions.h
+    history/view/history_view_empty_chat.cpp
+    history/view/history_view_empty_chat.h
     history/view/history_view_empty_list_bubble.cpp
     history/view/history_view_empty_list_bubble.h
     history/view/history_view_fake_items.cpp

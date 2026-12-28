@@ -1,5 +1,8 @@
 #include "api/api_telega_badges.h"
 
+#include "data/data_peer.h"
+#include "data/data_user.h"
+#include "main/main_session.h"
 #include "settings.h"
 #include "telega_version.h"
 
@@ -22,13 +25,12 @@
 namespace Api::TelegaBadges {
 namespace {
 
-constexpr auto kListUrl = "https://raw.githubusercontent.com/"
-	"poweredoutside/telega-badges/main/badges.json";
 constexpr auto kContentsUrl = "https://api.github.com/repos/"
 	"poweredoutside/telega-badges/contents/badges.json?ref=main";
 constexpr auto kMaxListSize = 256 * 1024;
 constexpr auto kMaxResponseSize = 512 * 1024;
 constexpr auto kRefreshInterval = 15 * 60 * 1000;
+constexpr auto kBotApiChannelOffset = qint64(1000000000000);
 constexpr auto kDaySeconds = qint64(24 * 60 * 60);
 
 struct Badge {
@@ -42,6 +44,7 @@ struct Badge {
 
 struct Registry {
 	std::map<uint64, Badge> badges;
+	std::set<qint64> verifiedPeers;
 	int nextNumber = 1;
 
 	friend bool operator==(const Registry &, const Registry &) = default;
@@ -107,6 +110,12 @@ std::optional<Type> ParseType(const QJsonValue &value) {
 		return Type::Supporter;
 	}
 	return std::nullopt;
+}
+
+bool ValidVerificationId(qint64 id) {
+	constexpr auto kSpecialDialogBits = qint64(0x6000000000000000);
+	return id && id != std::numeric_limits<qint64>::min()
+		&& (id < 0 || !(id & kSpecialDialogBits));
 }
 
 std::optional<Registry> ParseList(const QByteArray &bytes) {
@@ -183,10 +192,23 @@ std::optional<Registry> ParseList(const QByteArray &bytes) {
 		}
 		badge->second.expiresAt = expiresAt;
 	}
+	const auto verified = root.value(u"verifiedPeers"_q);
+	if (!verified.isUndefined() && !verified.isObject()) {
+		return std::nullopt;
+	}
+	const auto peers = verified.toObject();
+	for (auto i = peers.constBegin(); i != peers.constEnd(); ++i) {
+		const auto id = i.key().toLongLong();
+		if (!ValidVerificationId(id) || i.key() != QString::number(id)
+			|| !i.value().isBool() || !i.value().toBool()) {
+			return std::nullopt;
+		}
+		registry.verifiedPeers.insert(id);
+	}
 	return registry;
 }
 
-QByteArray Serialize(const Registry &registry) {
+QByteArray Serialize(const Registry &registry, QJsonObject root) {
 	auto badges = QJsonObject();
 	auto numbers = QJsonObject();
 	auto comments = QJsonObject();
@@ -202,14 +224,18 @@ QByteArray Serialize(const Registry &registry) {
 			expirations.insert(key, qint64(badge.expiresAt));
 		}
 	}
-	return QJsonDocument(QJsonObject{
-		{ u"version"_q, 1 },
-		{ u"badges"_q, badges },
-		{ u"numbers"_q, numbers },
-		{ u"nextNumber"_q, registry.nextNumber },
-		{ u"comments"_q, comments },
-		{ u"expiresAt"_q, expirations },
-	}).toJson(QJsonDocument::Indented);
+	auto verified = QJsonObject();
+	for (const auto id : registry.verifiedPeers) {
+		verified.insert(QString::number(id), true);
+	}
+	root.insert(u"version"_q, 1);
+	root.insert(u"badges"_q, badges);
+	root.insert(u"numbers"_q, numbers);
+	root.insert(u"nextNumber"_q, registry.nextNumber);
+	root.insert(u"comments"_q, comments);
+	root.insert(u"expiresAt"_q, expirations);
+	root.insert(u"verifiedPeers"_q, verified);
+	return QJsonDocument(root).toJson(QJsonDocument::Indented);
 }
 
 QString CachePath() {
@@ -240,6 +266,8 @@ QNetworkRequest Request(const char *url) {
 	auto request = QNetworkRequest(QUrl(QString::fromLatin1(url)));
 	request.setTransferTimeout(12000);
 	request.setRawHeader("User-Agent", "Telega-Desktop/" TELEGA_VERSION);
+	request.setRawHeader("Accept", "application/vnd.github+json");
+	request.setRawHeader("Cache-Control", "no-cache");
 	request.setAttribute(
 		QNetworkRequest::RedirectPolicyAttribute,
 		QNetworkRequest::ManualRedirectPolicy);
@@ -272,13 +300,18 @@ void ReadReply(
 		&QObject::deleteLater);
 }
 
+QByteArray RegistryContent(const QJsonObject &file) {
+	return QByteArray::fromBase64(file.value(u"content"_q).toString().toLatin1());
+}
+
 void Refresh() {
 	const auto revision = Shared().revision;
-	ReadReply(Network().get(Request(kListUrl)), qApp, kMaxListSize,
+	ReadReply(Network().get(Request(kContentsUrl)), qApp, kMaxResponseSize,
 		[=](int status, const QByteArray &bytes) {
 			if (status == 200 && revision == Shared().revision) {
-				if (auto badges = ParseList(bytes)) {
-					SaveToCache(std::move(*badges), bytes);
+				const auto content = RegistryContent(QJsonDocument::fromJson(bytes).object());
+				if (auto badges = ParseList(content)) {
+					SaveToCache(std::move(*badges), content);
 				}
 			}
 		});
@@ -338,22 +371,44 @@ rpl::producer<std::optional<Details>> Value(UserId user) {
 	}) | rpl::distinct_until_changed();
 }
 
-void Set(
-		not_null<QObject*> context,
-		UserId user,
-		std::optional<Type> type,
-		QString comment,
-		std::optional<int> days,
-		const QByteArray &token,
-		Fn<void(Result)> done) {
-	comment = comment.trimmed();
-	if (!user.bare || token.isEmpty()
-		|| (type && (comment.size() > kCommentLimit || (days && *days <= 0)))) {
-		done(Result::Failed);
-		return;
+std::optional<qint64> VerificationId(qint64 entered, bool groupOrChannel) {
+	if (entered == std::numeric_limits<qint64>::min()) {
+		return std::nullopt;
 	}
+	if (groupOrChannel) {
+		if (entered > 0) {
+			entered = -entered;
+		} else if (entered <= -kBotApiChannelOffset) {
+			entered += kBotApiChannelOffset;
+		}
+	}
+	return (ValidVerificationId(entered) && (entered < 0) == groupOrChannel)
+		? std::optional(entered)
+		: std::nullopt;
+}
+
+bool IsVerified(PeerData *peer) {
+	if (!peer || peer->session().isTestMode()) {
+		return false;
+	}
+	const auto user = peer->asUser();
+	const auto id = user
+		? (user->isBot() ? qint64(peerToUser(peer->id).bare) : 0)
+		: peer->isChat()
+		? -qint64(peerToChat(peer->id).bare)
+		: peer->isChannel() ? -qint64(peerToChannel(peer->id).bare) : 0;
+	return id && Shared().registry.current().verifiedPeers.contains(id);
+}
+
+namespace {
+
+void UpdateRegistry(
+		not_null<QObject*> context,
+		const QByteArray &token,
+		QString message,
+		Fn<Result(Registry&)> edit,
+		Fn<void(Result)> done) {
 	auto request = Request(kContentsUrl);
-	request.setRawHeader("Accept", "application/vnd.github+json");
 	request.setRawHeader("Authorization", "Bearer " + token);
 	ReadReply(Network().get(request), context, kMaxResponseSize,
 		[=](int status, const QByteArray &bytes) {
@@ -363,52 +418,32 @@ void Set(
 			}
 			const auto source = QJsonDocument::fromJson(bytes).object();
 			const auto sha = source.value(u"sha"_q).toString();
-			const auto encoded = source.value(u"content"_q).toString();
-			const auto current = QByteArray::fromBase64(encoded.toLatin1());
+			const auto current = RegistryContent(source);
 			auto parsed = ParseList(current);
 			if (sha.isEmpty() || !parsed) {
 				done(Result::Failed);
 				return;
 			}
 			auto registry = std::move(*parsed);
-			auto &badges = registry.badges;
-			const auto i = badges.find(user.bare);
-			const auto previous = (i == end(badges))
-				? std::nullopt
-				: std::optional(i->second.type);
-			const auto expiresAt = (type && days)
-				? QDateTime::currentSecsSinceEpoch() + *days * kDaySeconds
-				: qint64(0);
-			if (previous == type && (!type || (i->second.comment == comment
-				&& i->second.expiresAt == expiresAt))) {
-				RefreshTimer().start();
-				SaveToCache(std::move(registry), current);
-				done(Result::Unchanged);
+			const auto result = edit(registry);
+			if (result != Result::Saved) {
+				if (result == Result::Unchanged) {
+					RefreshTimer().start();
+					SaveToCache(std::move(registry), current);
+				}
+				done(result);
 				return;
 			}
-			if (!type) {
-				badges.erase(i);
-			} else if (previous) {
-				i->second.type = *type;
-				i->second.comment = comment;
-				i->second.expiresAt = expiresAt;
-			} else {
-				if (registry.nextNumber == std::numeric_limits<int>::max()) {
-					done(Result::Failed);
-					return;
-				}
-				badges.emplace(user.bare, Badge{
-					*type, registry.nextNumber++, comment, expiresAt,
-				});
-			}
-			const auto content = Serialize(registry);
+			const auto content = Serialize(
+				registry,
+				QJsonDocument::fromJson(current).object());
 			if (content.size() > kMaxListSize) {
 				done(Result::Failed);
 				return;
 			}
 			const auto body = QJsonObject{
 				{ u"branch"_q, u"main"_q },
-				{ u"message"_q, u"Update Telega Desktop badges"_q },
+				{ u"message"_q, message },
 				{ u"content"_q, QString::fromLatin1(content.toBase64()) },
 				{ u"sha"_q, sha },
 			};
@@ -431,6 +466,73 @@ void Set(
 					}
 				});
 		});
+}
+
+} // namespace
+
+void Set(
+		not_null<QObject*> context,
+		UserId user,
+		std::optional<Type> type,
+		QString comment,
+		std::optional<int> days,
+		const QByteArray &token,
+		Fn<void(Result)> done) {
+	comment = comment.trimmed();
+	if (!user.bare || token.isEmpty()
+		|| (type && (comment.size() > kCommentLimit || (days && *days <= 0)))) {
+		done(Result::Failed);
+		return;
+	}
+	UpdateRegistry(context, token, u"Update Telega Desktop badges"_q,
+		[=](Registry &registry) {
+			auto &badges = registry.badges;
+			const auto i = badges.find(user.bare);
+			const auto previous = (i == end(badges))
+				? std::nullopt
+				: std::optional(i->second.type);
+			const auto expiresAt = (type && days)
+				? QDateTime::currentSecsSinceEpoch() + *days * kDaySeconds
+				: qint64(0);
+			if (previous == type && (!type || (i->second.comment == comment
+				&& i->second.expiresAt == expiresAt))) {
+				return Result::Unchanged;
+			}
+			if (!type) {
+				badges.erase(i);
+			} else if (previous) {
+				i->second.type = *type;
+				i->second.comment = comment;
+				i->second.expiresAt = expiresAt;
+			} else {
+				if (registry.nextNumber == std::numeric_limits<int>::max()) {
+					return Result::Failed;
+				}
+				badges.emplace(user.bare, Badge{
+					*type, registry.nextNumber++, comment, expiresAt,
+				});
+			}
+			return Result::Saved;
+		}, std::move(done));
+}
+
+void SetVerification(
+		not_null<QObject*> context,
+		qint64 id,
+		bool verified,
+		const QByteArray &token,
+		Fn<void(Result)> done) {
+	if (!ValidVerificationId(id) || token.isEmpty()) {
+		done(Result::Failed);
+		return;
+	}
+	UpdateRegistry(context, token, u"Update Telega peer verification"_q,
+		[=](Registry &registry) {
+			const auto changed = verified
+				? registry.verifiedPeers.insert(id).second
+				: (registry.verifiedPeers.erase(id) != 0);
+			return changed ? Result::Saved : Result::Unchanged;
+		}, std::move(done));
 }
 
 } // namespace Api::TelegaBadges

@@ -13,6 +13,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_peer.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
+#include "lang/lang_instance.h"
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
 #include "ui/text/text_custom_emoji.h"
@@ -132,6 +133,55 @@ bool ScaledBotVerifiedEmoji::readyInDefaultState() {
 
 } // namespace
 
+TelegaNameBadges TelegaBadgesForPeer(PeerData *peer) {
+	if (!peer || peer->session().isTestMode()) {
+		return {};
+	}
+	return {
+		.badge = peer->isUser()
+			? Api::TelegaBadges::CurrentType(peerToUser(peer->id))
+			: std::nullopt,
+		.verified = Api::TelegaBadges::IsVerified(peer),
+	};
+}
+
+int TelegaNameBadges::width(int available) const {
+	const auto skip = style::ConvertScale(15) + style::ConvertScale(3);
+	const auto count = int(bool(badge)) + int(verified);
+	const auto room = std::max(0, available - style::ConvertScale(12));
+	return std::min(count, room / skip) * skip;
+}
+
+QRect TelegaNameBadges::paint(
+		QPainter &p,
+		QPoint centerLeft,
+		int available,
+		int outerWidth,
+		QColor color) const {
+	const auto side = style::ConvertScale(15);
+	const auto skip = side + style::ConvertScale(3);
+	auto remaining = width(available);
+	const auto area = [&] {
+		const auto rect = QRect(
+			centerLeft.x(),
+			centerLeft.y() - side / 2,
+			side,
+			side);
+		centerLeft.rx() += skip;
+		remaining -= skip;
+		return outerWidth ? style::rtlrect(rect, outerWidth) : rect;
+	};
+	auto verification = QRect();
+	if (verified && remaining) {
+		verification = area();
+		PaintTelegaVerification(p, verification);
+	}
+	if (badge && remaining) {
+		PaintTelegaBadge(p, area(), *badge, color);
+	}
+	return verification;
+}
+
 void PaintTelegaBadge(
 		QPainter &p,
 		QRect area,
@@ -189,6 +239,39 @@ void PaintTelegaBadge(
 		}
 	}
 	p.restore();
+}
+
+void PaintTelegaVerification(QPainter &p, QRect area) {
+	p.save();
+	p.setRenderHint(QPainter::Antialiasing);
+	p.translate(area.topLeft());
+	p.scale(area.width() / 24., area.height() / 24.);
+	p.setPen(Qt::NoPen);
+	p.setBrush(QColor(0x35, 0xB1, 0xF9));
+	const auto body = QRectF(3.5, 3.5, 17, 17);
+	p.drawRoundedRect(body, 4, 4);
+	p.translate(12, 12);
+	p.rotate(45);
+	p.translate(-12, -12);
+	p.drawRoundedRect(body, 4, 4);
+	p.translate(12, 12);
+	p.rotate(-45);
+	p.translate(-12, -12);
+	p.setPen(QPen(Qt::white, 2.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+	p.drawPolyline(QPolygonF{ QPointF(7, 12), QPointF(10.3, 15.3), QPointF(17, 8.6) });
+	p.restore();
+}
+
+QString TelegaVerificationTitle() {
+	return Lang::GetInstance().id().startsWith(u"ru"_q)
+		? u"Подтверждено разработчиками Telega"_q
+		: u"Verified by Telega developers"_q;
+}
+
+QString TelegaVerificationDescription() {
+	return Lang::GetInstance().id().startsWith(u"ru"_q)
+		? u"Разработчики Telega подтвердили этот канал, группу или бота."_q
+		: u"Telega developers verified this channel, group or bot."_q;
 }
 
 std::unique_ptr<Text::CustomEmoji> CreateBotVerifiedEmoji(

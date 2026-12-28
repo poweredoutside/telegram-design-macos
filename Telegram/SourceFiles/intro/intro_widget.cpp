@@ -28,6 +28,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "lang/lang_cloud_manager.h"
 #include "lang/lang_instance.h"
 #include "lang/lang_keys.h"
+#include "ui/painter.h"
 #include "main/main_account.h"
 #include "main/main_domain.h"
 #include "main/main_session.h"
@@ -283,7 +284,7 @@ void Widget::createLanguageLink() {
 			Lang::CurrentCloudManager().switchToLanguage(languageId);
 		});
 		_changeLanguage->toggle(
-			!_resetAccount && !_terms && _nextShown,
+			!_resetAccount && !_terms,
 			anim::type::normal);
 		updateControlsGeometry();
 	};
@@ -466,7 +467,7 @@ void Widget::moveToStep(Step *step, StackAction action, Animate animate) {
 
 void Widget::appendStep(Step *step) {
 	_stepHistory.push_back(step);
-	step->setGeometry(rect());
+	step->setGeometry(stepGeometry());
 	step->setGoCallback([=](Step *step, StackAction action, Animate animate) {
 		if (action == StackAction::Back) {
 			backRequested();
@@ -719,7 +720,7 @@ void Widget::showControls() {
 	}
 	if (_changeLanguage) {
 		_changeLanguage->toggle(
-			!_resetAccount && !_terms && _nextShown,
+			!_resetAccount && !_terms,
 			anim::type::instant);
 	}
 	if (_terms) {
@@ -745,7 +746,7 @@ void Widget::setupNextButton() {
 		_nextShown = visible;
 		if (_changeLanguage) {
 			_changeLanguage->toggle(
-				!_resetAccount && !_terms && _nextShown,
+				!_resetAccount && !_terms,
 				anim::type::normal);
 		}
 		_nextShownAnimation.start(
@@ -816,6 +817,41 @@ void Widget::paintEvent(QPaintEvent *e) {
 	} else {
 		p.fillRect(e->rect(), st::windowBg);
 	}
+	const auto pane = stepGeometry().left();
+	if (pane > 0) {
+		const auto padding = style::ConvertScale(36);
+		p.fillRect(0, 0, pane, height(), QColor(255, 105, 84));
+		static const auto logo = QImage(u":/gui/telega-mark-white.png"_q);
+		const auto logoWidth = std::min(pane - 2 * padding,
+			(height() - style::ConvertScale(180)) * 4 / 3);
+		p.setRenderHint(QPainter::SmoothPixmapTransform);
+		p.drawImage(QRect((pane - logoWidth) / 2, padding,
+			logoWidth, logoWidth * 3 / 4), logo);
+		auto font = st::normalFont->f;
+		font.setPixelSize(style::ConvertScale(32));
+		font.setBold(true);
+		p.setFont(font);
+		p.setPen(Qt::white);
+		p.drawText(QRect(padding, height() - style::ConvertScale(112),
+			pane - 2 * padding, style::ConvertScale(44)),
+			Qt::AlignLeft | Qt::AlignVCenter, u"Telega Desktop"_q);
+		font.setPixelSize(style::ConvertScale(14));
+		font.setBold(false);
+		p.setFont(font);
+		p.drawText(QRect(padding, height() - style::ConvertScale(62),
+			pane - 2 * padding, style::ConvertScale(42)),
+			Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap,
+			Lang::Id().startsWith(u"ru"_q)
+				? u"Авторизуйтесь, чтобы продолжить"_q
+				: u"Sign in to continue"_q);
+	}
+}
+
+QRect Widget::stepGeometry() const {
+	const auto left = (width() >= style::ConvertScale(850))
+		? width() / 2
+		: 0;
+	return QRect(left, 0, width() - left, height());
 }
 
 void Widget::resizeEvent(QResizeEvent *e) {
@@ -823,7 +859,7 @@ void Widget::resizeEvent(QResizeEvent *e) {
 		return;
 	}
 	for (const auto step : _stepHistory) {
-		step->setGeometry(rect());
+		step->setGeometry(stepGeometry());
 	}
 
 	updateControlsGeometry();
@@ -851,7 +887,7 @@ void Widget::updateControlsGeometry() {
 			skip + _settings->width() + skip,
 			_settings->y());
 	}
-	_back->moveToLeft(0, controlsTop);
+	_back->moveToLeft(stepGeometry().left(), controlsTop);
 
 	auto nextTopTo = getStep()->nextButtonTop();
 	auto nextTop = anim::interpolate(_nextTopFrom, nextTopTo, shown);
@@ -860,23 +896,25 @@ void Widget::updateControlsGeometry() {
 		nextTop + st::introNextSlide,
 		nextTop,
 		shownAmount);
-	_next->moveToLeft((width() - _next->width()) / 2, realNextTop);
+	const auto area = stepGeometry();
+	_next->moveToLeft(area.left() + (area.width() - _next->width()) / 2,
+		realNextTop);
 	getStep()->setShowAnimationClipping(shownAmount > 0
 		? QRect(0, 0, width(), realNextTop)
 		: QRect());
 	if (_changeLanguage) {
 		_changeLanguage->moveToLeft(
-			(width() - _changeLanguage->width()) / 2,
-			_next->y() + _next->height() + _changeLanguage->height());
+			_settings->x() - _changeLanguage->width() - skip,
+			_settings->y() + (_settings->height() - _changeLanguage->height()) / 2);
 	}
 	if (_resetAccount) {
 		_resetAccount->moveToLeft(
-			(width() - _resetAccount->width()) / 2,
+			area.left() + (area.width() - _resetAccount->width()) / 2,
 			height() - st::introResetBottom - _resetAccount->height());
 	}
 	if (_terms) {
 		_terms->moveToLeft(
-			(width() - _terms->width()) / 2,
+			area.left() + (area.width() - _terms->width()) / 2,
 			height() - st::introTermsBottom - _terms->height());
 	}
 }

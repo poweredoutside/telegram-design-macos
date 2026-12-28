@@ -73,7 +73,8 @@ class KeyNavigation;
 using Button = Ui::SettingsButton;
 
 [[nodiscard]] not_null<Ui::VerticalLayout*> AddGroupedSettingsContent(
-	not_null<Ui::VerticalLayout*> container);
+	not_null<Ui::VerticalLayout*> container,
+	bool fullWidth = false);
 [[nodiscard]] not_null<Ui::VerticalLayout*> AddGroupedSettingsRows(
 	not_null<Ui::VerticalLayout*> container);
 void FinishGroupedSettingsRows(

@@ -20,6 +20,10 @@ public:
 		QMargins margins = {});
 
 	void setLeft(int value);
+	void updatePosition();
+
+protected:
+	void paintEvent(QPaintEvent *e) override;
 
 private:
 	int _lastValue = 0;

@@ -2,6 +2,7 @@
 
 #include "api/api_text_entities.h"
 #include "base/unixtime.h"
+#include "core/core_telega_preferences.h"
 #include "data/data_peer.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
@@ -24,6 +25,8 @@ constexpr auto kOptionKeys = std::array{
 	"telega.archive.edits",
 	"telega.archive.bots",
 	"telega.archive.translucent",
+	"telega.archive.openOnce",
+	"telega.archive.keepOnce",
 };
 constexpr auto kMarkKey = "telega.archive.mark";
 constexpr auto kArchiveKey = "telega.archive.messages";
@@ -89,9 +92,11 @@ QString DeletedMarkText(DeletedMark mark) {
 
 MessageArchive::MessageArchive(not_null<Main::Session*> session)
 : _session(session) {
+	static_assert(kOptionKeys.size() == int(ArchiveOption::Count));
 	for (auto i = 0; i != int(kOptionKeys.size()); ++i) {
 		_options[i] = _session->local().readPref<bool>(
-			kOptionKeys[i], i == int(ArchiveOption::Bots));
+			kOptionKeys[i],
+			i == int(ArchiveOption::Bots) || i == int(ArchiveOption::OpenOnce));
 	}
 	const auto mark = _session->local().readPref<QString>(kMarkKey, QString());
 	auto ok = false;
@@ -160,7 +165,8 @@ void MessageArchive::rememberMedia(
 		not_null<HistoryItem*> item,
 		const MTPMessageMedia *media) {
 	const auto id = item->fullId();
-	if (!media || !enabled(ArchiveOption::Deleted)
+	if (!media || (!enabled(ArchiveOption::Deleted)
+			&& !Core::Telega::UseMaterial3Style())
 		|| !SupportedMedia(*media) || !canSave(item)) {
 		_media.erase(id);
 		return;
@@ -199,14 +205,18 @@ void MessageArchive::saveEdit(
 }
 
 bool MessageArchive::willSaveDeleted(not_null<HistoryItem*> item) const {
-	return enabled(ArchiveOption::Deleted)
-		&& canSave(item)
+	return enabled(ArchiveOption::Deleted) && canKeepDeleted(item);
+}
+
+bool MessageArchive::canKeepDeleted(not_null<HistoryItem*> item) const {
+	return canSave(item)
 		&& (!item->originalText().empty() || _media.contains(item->fullId()));
 }
 
 bool MessageArchive::saveDeleted(
-		const std::vector<not_null<HistoryItem*>> &items) {
-	if (!enabled(ArchiveOption::Deleted)) {
+		const std::vector<not_null<HistoryItem*>> &items,
+		bool explicitKeep) {
+	if (!explicitKeep && !enabled(ArchiveOption::Deleted)) {
 		return false;
 	}
 	auto changed = false;
@@ -341,6 +351,28 @@ void MessageArchive::refreshCopies() {
 		if (const auto item = owner.message(copy)) {
 			owner.requestItemViewRefresh(item);
 		}
+	}
+}
+
+void MessageArchive::deleteArchived(const std::vector<FullMsgId> &ids) {
+	auto removed = std::vector<FullMsgId>();
+	for (const auto id : ids) {
+		const auto copy = _copies.find(id);
+		if (copy == _copies.end() || ranges::contains(removed, id)) {
+			continue;
+		}
+		if (const auto entry = _entries.find(copy->second); entry != _entries.end()) {
+			entry->second.deleted.reset();
+			entry->second.copy = {};
+			if (entry->second.revisions.empty()) {
+				_entries.erase(entry);
+			}
+		}
+		removed.push_back(id);
+	}
+	if (!removed.empty()) {
+		write();
+		removeCopies(removed);
 	}
 }
 

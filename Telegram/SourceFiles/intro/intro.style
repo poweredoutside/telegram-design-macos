@@ -52,18 +52,18 @@ macIntroCoverDescription: FlatLabel(introCoverDescription) {
 introTitle: FlatLabel(defaultFlatLabel) {
 	textFg: introTitleFg;
 	style: TextStyle(defaultTextStyle) {
-		font: font(17px semibold);
+		font: font(24px semibold);
 	}
 }
 introTitleTop: 1px;
 introDescription: FlatLabel(defaultFlatLabel) {
-	minWidth: 300px;
+	minWidth: 360px;
 	textFg: introDescriptionFg;
 	style: TextStyle(defaultTextStyle) {
 		lineHeight: 20px;
 	}
 }
-introDescriptionTop: 34px;
+introDescriptionTop: 42px;
 
 introLink: defaultLinkButton;
 
@@ -71,7 +71,7 @@ introPlaneWidth: 48px;
 introPlaneHeight: 38px;
 introHeight: 406px;
 introStepTopMin: 76px;
-introStepWidth: 380px;
+introStepWidth: 400px;
 introNextTop: 266px;
 introNextSlide: 200px;
 introStepHeight: 384px;
@@ -81,13 +81,19 @@ introSlideDuration: 200;
 introCoverDuration: 200;
 
 introNextButton: RoundButton(defaultActiveButton) {
-	width: 300px;
-	height: 42px;
-	radius: 6px;
-	textTop: 11px;
+	width: 360px;
+	height: 48px;
+	radius: 24px;
+	textTop: 14px;
 	style: TextStyle(semiboldTextStyle) {
 		font: font(boxFontSize semibold);
 	}
+}
+introSecondaryButton: RoundButton(introNextButton) {
+	textBg: windowBgOver;
+	textBgOver: windowBgRipple;
+	textFg: windowFgActive;
+	textFgOver: windowFgActive;
 }
 introFragmentIcon: icon{{ "fragment", activeButtonFg }};
 introFragmentIconOver: icon{{ "fragment", activeButtonFgOver }};
@@ -105,8 +111,11 @@ introCountry: InputField(defaultInputField) {
 	style: TextStyle(defaultTextStyle) {
 		font: font(16px);
 	}
-	width: 300px;
+	width: 360px;
 	heightMin: 61px;
+	borderRadius: 16px;
+	textBg: windowBgOver;
+	textBgActive: windowBgOver;
 }
 introCountryCode: InputField(introCountry) {
 	width: 64px;
@@ -114,7 +123,7 @@ introCountryCode: InputField(introCountry) {
 }
 introPhone: InputField(introCountry) {
 	textMargins: margins(12px, 27px, 12px, 6px);
-	width: 225px;
+	width: 285px;
 }
 introQrLoginLinkTop: 368px;
 introName: introCountry;
@@ -123,8 +132,8 @@ introPasswordTop: 74px;
 introPasswordHintTop: 151px;
 
 introCodeDigitFont: font(20px);
-introCodeDigitHeight: 50px;
-introCodeDigitBorderWidth: 4px;
+introCodeDigitHeight: 62px;
+introCodeDigitBorderWidth: 2px;
 introCodeDigitSkip: 10px;
 
 introPasswordHint: FlatLabel(introDescription) {
@@ -173,11 +182,11 @@ introBackButton: IconButton(defaultIconButton) {
 
 introQrTop: -18px;
 introQrPixel: 50px; // large enough
-introQrMaxSize: 180px;
+introQrMaxSize: 220px;
 introQrBackgroundSkip: 12px;
-introQrBackgroundRadius: 8px;
-introQrLabelsWidth: 292px;
-introQrTitleWidth: 320px;
+introQrBackgroundRadius: 22px;
+introQrLabelsWidth: 360px;
+introQrTitleWidth: 360px;
 introQrTitle: FlatLabel(defaultFlatLabel) {
 	textFg: introTitleFg;
 	align: align(top);
@@ -186,13 +195,13 @@ introQrTitle: FlatLabel(defaultFlatLabel) {
 		font: font(20px semibold);
 	}
 }
-introQrErrorTop: 336px;
-introQrTitleTop: 196px;
+introQrErrorTop: 398px;
+introQrTitleTop: 240px;
 introQrStep: FlatLabel(defaultFlatLabel) {
 	minWidth: 200px;
 }
-introQrStepsTop: 232px;
+introQrStepsTop: 280px;
 introQrStepMargins: margins(20px, 8px, 0px, 0px);
-introQrSkipTop: 360px;
+introQrSkipTop: 408px;
 introQrCenterSize: 44px;
 introQrPlane: icon {{ "intro_qr_plane", activeButtonFg }};

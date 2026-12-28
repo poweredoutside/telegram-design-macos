@@ -150,6 +150,7 @@ private:
 	rpl::variable<bool> _boxShown = false;
 	rpl::variable<bool> _layerShown = false;
 	object_ptr<Window::MediaPreviewWidget> _mediaPreview = { nullptr };
+	object_ptr<Ui::RpWidget> _materialSnow = { nullptr };
 
 	object_ptr<Window::Theme::WarningWidget> _testingThemeWarning = { nullptr };
 

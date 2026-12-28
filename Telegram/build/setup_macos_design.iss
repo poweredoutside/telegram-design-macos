@@ -45,10 +45,12 @@ UninstallDisplayIcon={app}\Telegram.exe
 UninstallDisplayName={#AppName}
 VersionInfoVersion={#FileVersion}
 VersionInfoProductTextVersion={#AppVersion} x64{#BuildLabel}
-VersionInfoDescription={#AppName} installer{#BuildLabel}
+VersionInfoDescription={#AppName} Setup
 Compression=lzma2/normal
 SolidCompression=yes
-WizardStyle=modern dynamic
+WizardStyle=modern dark windows11 hidebevels
+WizardResizable=no
+WizardBackColor=#191D22
 ShowLanguageDialog=yes
 UsePreviousLanguage=no
 DisableWelcomePage=no
@@ -60,7 +62,6 @@ CloseApplications=no
 RestartApplications=no
 ChangesAssociations=yes
 SetupLogging=yes
-LicenseFile=..\..\LICENSE
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -68,11 +69,11 @@ Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
-Name: "tgwsproxy"; Description: "{cm:AutoTgWsProxy}"; Flags: unchecked
+Name: "tgwsproxy"; Description: "{cm:AutoTgWsProxy}"
 
 [CustomMessages]
-english.AutoTgWsProxy=Use Tg Ws Proxy automatically (starts with {#AppName})
-russian.AutoTgWsProxy=Использовать Tg Ws Proxy автоматически (запускать вместе с {#AppName})
+english.AutoTgWsProxy=Use tg-ws-proxy automatically (starts with {#AppName})
+russian.AutoTgWsProxy=Использовать tg-ws-proxy автоматически (запускать вместе с {#AppName})
 english.FileNotReplaceable=Setup cannot replace %1. Exit this copy of {#AppName} from the system tray, check that the file is writable, and run Setup again.
 russian.FileNotReplaceable=Не удалось заменить %1. Закройте эту копию {#AppName} через значок в области уведомлений, проверьте доступ на запись и запустите установщик снова.
 english.WindowsVersionRequired={#AppName} requires Windows 10 build 17763 or later.
@@ -82,10 +83,10 @@ russian.WindowsVersionUnknown=Установщик не смог определ�
 
 [Dirs]
 Name: "{app}\TelegramForcePortable"; Flags: uninsneveruninstall
-Name: "{app}\tgwsproxy.auto"; Tasks: tgwsproxy
+Name: "{app}\tgwsproxy.auto"; Check: TelegaProxyEnabled
 
 [InstallDelete]
-Type: dirifempty; Name: "{app}\tgwsproxy.auto"; Tasks: not tgwsproxy
+Type: dirifempty; Name: "{app}\tgwsproxy.auto"; Check: not TelegaProxyEnabled
 Type: files; Name: "{userdesktop}\{#LegacyAppName}.lnk"; Check: UpgradingLegacyInstall
 Type: files; Name: "{userprograms}\{#LegacyAppName}\{#LegacyAppName}.lnk"; Check: UpgradingLegacyInstall
 Type: files; Name: "{userprograms}\{#LegacyAppName}\Uninstall {#LegacyAppName}.lnk"; Check: UpgradingLegacyInstall
@@ -93,6 +94,7 @@ Type: files; Name: "{userprograms}\{#LegacyAppName}\Деинсталлирова
 Type: dirifempty; Name: "{userprograms}\{#LegacyAppName}"; Check: UpgradingLegacyInstall
 
 [Files]
+Source: "..\Resources\art\telega-setup-sidebar.png"; Flags: dontcopy
 Source: "{#PayloadDir}\Telegram.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\Updater.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\modules\x64\TelegramWidgetHelper.exe"; DestDir: "{app}\modules\x64"; Flags: ignoreversion
@@ -164,6 +166,8 @@ begin
   if not Result then
     SuppressibleMsgBox(CustomMessage('WindowsVersionRequired'), mbError, MB_OK, IDOK);
 end;
+
+#include "setup_telega_ui.iss"
 
 function OpenExistingFile(FileName: String; DesiredAccess, ShareMode,
   SecurityAttributes, CreationDisposition, FlagsAndAttributes: Cardinal;

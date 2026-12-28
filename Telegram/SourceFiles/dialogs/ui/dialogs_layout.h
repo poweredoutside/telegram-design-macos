@@ -11,6 +11,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/cached_round_corners.h"
 
 namespace style {
+struct PeerList;
 struct DialogRow;
 struct VerifiedBadge;
 } // namespace style
@@ -54,6 +55,9 @@ struct TopicJumpCache {
 	TopicJumpCorners rippleMask;
 };
 
+[[nodiscard]] const style::PeerList &MaterialSearchList();
+[[nodiscard]] QPainterPath MaterialRowPath(QRectF bounds, bool first, bool last);
+
 struct PaintContext {
 	RightButton *rightButton = nullptr;
 	std::vector<QImage*> *chatsFilterTags = nullptr;
@@ -77,6 +81,8 @@ struct PaintContext {
 	bool narrow = false;
 	bool displayUnreadInfo = false;
 	bool insideCommunity = false;
+	bool firstCardRow = false;
+	bool lastCardRow = false;
 };
 
 extern const char kOptionDialogsMuteIcon[];

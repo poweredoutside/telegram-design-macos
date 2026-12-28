@@ -23,6 +23,7 @@
 #include "settings/sections/settings_active_sessions.h"
 #include "settings/sections/settings_advanced.h"
 #include "settings/sections/settings_business.h"
+#include "settings/sections/settings_calls.h"
 #include "settings/sections/settings_chat.h"
 #include "settings/sections/settings_credits.h"
 #include "settings/sections/settings_folders.h"
@@ -33,13 +34,17 @@
 #include "settings/sections/settings_premium.h"
 #include "settings/sections/settings_privacy_security.h"
 #include "settings/sections/settings_telega.h"
+#include "settings/settings_common.h"
 #include "settings/settings_power_saving.h"
+#include "settings/settings_scroll.h"
 #include "ui/boxes/peer_qr_box.h"
 #include "ui/basic_click_handlers.h"
 #include "ui/controls/userpic_button.h"
 #include "ui/power_saving.h"
 #include "ui/style/style_core_scale.h"
+#include "ui/style/style_material.h"
 #include "ui/widgets/buttons.h"
+#include "ui/widgets/labels.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/scroll_area.h"
 #include "ui/wrap/slide_wrap.h"
@@ -63,6 +68,7 @@
 #include "styles/style_info.h"
 #include "styles/style_menu_icons.h"
 #include "styles/style_settings.h"
+#include "styles/style_window.h"
 
 namespace Settings {
 namespace {
@@ -220,8 +226,12 @@ SidebarProfile::SidebarProfile(
 	controller->session().user(),
 	Ui::UserpicButton::Role::OpenPhoto,
 	Ui::UserpicButton::Source::PeerPhoto,
-	st::macSettingsProfilePhoto) {
-	resize(0, Core::Telega::UseWindows11Style()
+	Core::Telega::UseMaterial3Style()
+		? st::mainMenuUserpic
+		: st::macSettingsProfilePhoto) {
+	resize(0, Core::Telega::UseMaterial3Style()
+		? style::ConvertScale(56)
+		: Core::Telega::UseWindows11Style()
 		? style::ConvertScale(70) : st::macSettingsProfileHeight);
 	setContextMenuPolicy(Qt::PreventContextMenu);
 	setFocusPolicy(Qt::StrongFocus);
@@ -249,7 +259,9 @@ SidebarProfile::SidebarProfile(
 	}, lifetime());
 	sizeValue() | rpl::on_next([=](QSize size) {
 		_userpic->moveToLeft(
-			st::macSettingsProfilePhotoLeft,
+			Core::Telega::UseMaterial3Style()
+				? style::ConvertScale(12)
+				: st::macSettingsProfilePhotoLeft,
 			(size.height() - _userpic->height()) / 2,
 			size.width());
 	}, lifetime());
@@ -262,6 +274,27 @@ void SidebarProfile::paintEvent(QPaintEvent *e) {
 	p.setRenderHint(QPainter::Antialiasing);
 	p.setPen(Qt::NoPen);
 	const auto highlighted = isOver() || isDown() || hasFocus();
+	if (Core::Telega::UseMaterial3Style()) {
+		const auto left = _userpic->width() + style::ConvertScale(22);
+		const auto available = std::max(0, width() - left - style::ConvertScale(8));
+		const auto &subtitle = _username.isEmpty() ? _phone : _username;
+		const auto nameFont = st::semiboldFont;
+		const auto textFont = st::macSettingsFont;
+		const auto top = (height() - nameFont->height
+			- (subtitle.isEmpty() ? 0 : textFont->height)) / 2;
+		if (highlighted || _selected) {
+			p.fillRect(rect(), style::MaterialTone(
+				st::boxBg->c, st::windowFg->c, .1));
+		}
+		p.setFont(nameFont);
+		p.setPen(st::windowFg);
+		p.drawText(left, top + nameFont->ascent, nameFont->elided(_name, available));
+		p.setFont(textFont);
+		p.setPen(st::windowSubTextFg);
+		p.drawText(left, top + nameFont->height + textFont->ascent,
+			textFont->elided(subtitle, available));
+		return;
+	}
 	const auto radius = fluent ? style::ConvertScale(5) : st::macSettingsRadius;
 	p.setBrush(_selected
 		? st::dialogsBgActive
@@ -329,7 +362,9 @@ SidebarRow::SidebarRow(
 , _keepIcon(asset == u"Icon_Settings_Stars"_q
 	|| asset == u"Icon_Settings_GiftPremium"_q)
 , _labelBadge(labelBadge) {
-	resize(0, st::macSettingsRowHeight);
+	resize(0, Core::Telega::UseMaterial3Style()
+		? style::ConvertScale(38)
+		: st::macSettingsRowHeight);
 	setFocusPolicy(Qt::StrongFocus);
 	if (!Core::Telega::UseWindows11Style()) {
 		_activeImage = _image;
@@ -360,16 +395,22 @@ void SidebarRow::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
 	const auto s = [](int value) { return style::ConvertScale(value); };
 	const auto fluent = Core::Telega::UseWindows11Style();
+	const auto material = Core::Telega::UseMaterial3Style();
 	const auto iconRect = QRect(
-		st::macSettingsIconLeft,
+		material ? s(10) : st::macSettingsIconLeft,
 		(height() - st::macSettingsIconSize) / 2,
 		st::macSettingsIconSize,
 		st::macSettingsIconSize);
-	const auto area = rect().adjusted(
+	const auto area = material ? rect() : rect().adjusted(
 		st::macSettingsInset, 0, -st::macSettingsInset, 0);
 	p.setRenderHint(QPainter::Antialiasing);
 	p.setPen(Qt::NoPen);
-	if (_selected || isOver() || isDown() || hasFocus()) {
+	const auto highlighted = isOver() || isDown() || hasFocus();
+	if (material && (_selected || highlighted)) {
+		p.fillRect(area, style::MaterialTone(st::boxBg->c,
+			_selected ? st::windowActiveTextFg->c : st::windowFg->c,
+			_selected ? .22 : .11));
+	} else if (!material && (_selected || highlighted)) {
 		const auto radius = fluent ? s(4) : st::macSettingsRadius;
 		p.setBrush(_selected ? st::dialogsBgActive : st::dialogsBgOver);
 		p.drawRoundedRect(area, radius, radius);
@@ -380,9 +421,11 @@ void SidebarRow::paintEvent(QPaintEvent *e) {
 			p.drawRoundedRect(marker, s(2), s(2));
 		}
 	}
-	if (fluent) {
-		if (_image.isNull()) {
-			_icon.paintInCenter(p, iconRect, _color);
+	if (fluent || material) {
+		if (_image.isNull() || material) {
+			_icon.paintInCenter(p, iconRect, material
+				? (_selected ? st::windowActiveTextFg : st::windowFg)->c
+				: _color);
 		} else {
 			p.drawImage(iconRect, _image);
 		}
@@ -406,7 +449,7 @@ void SidebarRow::paintEvent(QPaintEvent *e) {
 		p.setRenderHint(QPainter::SmoothPixmapTransform);
 		p.drawImage(iconRect, (_selected && !_keepIcon) ? _activeImage : _image);
 	}
-	const auto chevronWidth = (_selected || fluent) ? 0 : st::macSettingsNext.width();
+	const auto chevronWidth = (_selected || fluent || material) ? 0 : st::macSettingsNext.width();
 	if (chevronWidth) {
 		auto color = st::windowSubTextFg->c;
 		color.setAlphaF(.5);
@@ -419,9 +462,10 @@ void SidebarRow::paintEvent(QPaintEvent *e) {
 			color);
 	}
 	p.setFont(st::macSettingsFont);
-	const auto right = width() - st::macSettingsInset - s(14)
+	const auto left = material ? s(44) : st::macSettingsTextLeft;
+	const auto right = width() - (material ? s(8) : st::macSettingsInset + s(14))
 		- (chevronWidth ? chevronWidth + s(6) : 0);
-	const auto available = std::max(0, right - st::macSettingsTextLeft);
+	const auto available = std::max(0, right - left);
 	if (_labelBadge && !_label.isEmpty()) {
 		const auto badgeFont = st::macSettingsVersionFont;
 		const auto badgeWidth = badgeFont->width(_label) + s(12);
@@ -431,11 +475,11 @@ void SidebarRow::paintEvent(QPaintEvent *e) {
 		const auto textWidth = hasRoom ? available - badgeWidth - gap : available;
 		const auto title = st::macSettingsFont->elided(_text, textWidth);
 		p.setPen(st::windowFg);
-		p.drawText(QRect(st::macSettingsTextLeft, 0, textWidth, height()),
+		p.drawText(QRect(left, 0, textWidth, height()),
 			Qt::AlignVCenter | Qt::AlignLeft, title);
 		if (hasRoom) {
 			const auto badge = QRect(
-				st::macSettingsTextLeft + st::macSettingsFont->width(title) + gap,
+				left + st::macSettingsFont->width(title) + gap,
 				(height() - badgeHeight) / 2,
 				badgeWidth,
 				badgeHeight);
@@ -457,10 +501,11 @@ void SidebarRow::paintEvent(QPaintEvent *e) {
 		p.drawText(QRect(right - labelWidth, 0, labelWidth, height()),
 			Qt::AlignVCenter | Qt::AlignLeft, label);
 	}
-	p.setPen(_selected ? st::dialogsNameFgActive : st::windowFg);
+	p.setPen(!_selected ? st::windowFg : material
+		? st::windowActiveTextFg : st::dialogsNameFgActive);
 	const auto textWidth = std::max(0, available
 		- (labelWidth ? labelWidth + s(10) : 0));
-	p.drawText(QRect(st::macSettingsTextLeft, 0, textWidth, height()),
+	p.drawText(QRect(left, 0, textWidth, height()),
 		Qt::AlignVCenter | Qt::AlignLeft,
 		st::macSettingsFont->elided(_text, textWidth));
 }
@@ -471,17 +516,30 @@ Sidebar::Sidebar(
 	not_null<Window::SessionController*> controller,
 	Fn<void()> menu,
 	Fn<void()> repaintBackdrop,
-	Fn<void()> close)
+	Fn<void()> close,
+	Fn<void(Type)> openInLayer)
 : RpWidget(parent)
-, _selected(Core::Telega::UseWindows11Style() ? nullptr : InformationId()) {
+, _selected(Core::Telega::UseWindows11Style() ? nullptr
+	: Core::Telega::UseMaterial3Style() ? MainId() : InformationId()) {
 	const auto fluent = Core::Telega::UseWindows11Style();
 	const auto scroll = Ui::CreateChild<Ui::ScrollArea>(this, st::defaultScrollArea);
+	EnableSmoothScrolling(scroll);
 	const auto content = scroll->setOwnedWidget(object_ptr<Ui::VerticalLayout>(scroll));
 	scroll->scrolls() | rpl::on_next(repaintBackdrop, lifetime());
 	content->heightValue() | rpl::skip(1) | rpl::on_next(
 		repaintBackdrop, lifetime());
+	static const auto materialSearch = [] {
+		auto result = st::macSettingsSearch;
+		result.textBg = result.textBgActive = st::transparent;
+		result.border = result.borderActive = 0;
+		result.textMargins = style::margins(style::ConvertScale(36), 0,
+			style::ConvertScale(8), 0);
+		result.heightMin = style::ConvertScale(41);
+		return result;
+	}();
 	const auto search = Ui::CreateChild<Ui::InputField>(
-		this, st::macSettingsSearch, tr::lng_dlg_filter());
+		this, openInLayer ? materialSearch : st::macSettingsSearch,
+		tr::lng_dlg_filter());
 	const auto searchIcon = Ui::CreateChild<Ui::IconButton>(
 		search, st::macSettingsSearchIcon);
 	searchIcon->setAccessibleName(tr::lng_dlg_filter(tr::now));
@@ -493,14 +551,21 @@ Sidebar::Sidebar(
 	}, lifetime());
 	const auto show = [=](Type type) {
 		_selected = type;
+		if (openInLayer) {
+			openInLayer(type);
+			return;
+		}
 		auto params = Window::SectionShow(fluent
 			? Window::SectionShow::Way::Forward
 			: Window::SectionShow::Way::ClearStack);
 		params.forbidLayer = true;
 		controller->showSettings(type, params);
 	};
-	const auto profile = content->add(object_ptr<Ui::SlideWrap<SidebarProfile>>(
-		content, object_ptr<SidebarProfile>(content, controller,
+	auto rows = openInLayer
+		? AddGroupedSettingsRows(content).get()
+		: content.data();
+	const auto profile = rows->add(object_ptr<Ui::SlideWrap<SidebarProfile>>(
+		rows, object_ptr<SidebarProfile>(rows, controller,
 			_selected.value() | rpl::map([](Type type) {
 				return type == InformationId();
 			}))));
@@ -508,6 +573,21 @@ Sidebar::Sidebar(
 	profile->toggleOn(query->value() | rpl::map([](const QString &text) {
 		return text.isEmpty();
 	}), anim::type::instant);
+	if (openInLayer) {
+		const auto searchRow = rows->add(
+			object_ptr<Ui::RpWidget>(rows), style::al_justify);
+		const auto fieldHeight = materialSearch.heightMin;
+		searchRow->resize(1, fieldHeight);
+		search->setParent(searchRow);
+		search->show();
+		searchRow->widthValue() | rpl::on_next([=](int width) {
+			search->setGeometryToLeft(0, 0, width, fieldHeight);
+			searchIcon->moveToLeft(style::ConvertScale(7),
+				(fieldHeight - searchIcon->height()) / 2);
+		}, searchRow->lifetime());
+		FinishGroupedSettingsRows(rows, &st::boxBg);
+		rows = content;
+	}
 	if (Core::Telega::UseMacOSStyle()) {
 		const auto accounts = content->add(
 			object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(
@@ -533,30 +613,32 @@ Sidebar::Sidebar(
 			return text.isEmpty();
 		}), anim::type::instant);
 	};
-	const auto addAccount = content->add(
-		object_ptr<Ui::SlideWrap<SidebarAction>>(
-			content, object_ptr<SidebarAction>(content,
-				tr::lng_menu_add_account(), &st::macSettingsAddAccount)));
-	if (controller->session().supportMode()) {
-		addAccount->toggle(false, anim::type::instant);
-	} else {
-		addAccount->toggleOn(query->value() | rpl::map([](const QString &text) {
-			return text.isEmpty();
-		}), anim::type::instant);
-	}
-	addAccount->entity()->setClickedCallback([=] {
-		controller->window().preventOrInvoke([=] {
-			Core::App().setActivePrimaryWindow(&controller->window());
-			controller->session().domain().addActivated(MTP::Environment{});
+	if (!openInLayer) {
+		const auto addAccount = content->add(
+			object_ptr<Ui::SlideWrap<SidebarAction>>(
+				content, object_ptr<SidebarAction>(content,
+					tr::lng_menu_add_account(), &st::macSettingsAddAccount)));
+		if (controller->session().supportMode()) {
+			addAccount->toggle(false, anim::type::instant);
+		} else {
+			addAccount->toggleOn(query->value() | rpl::map([](const QString &text) {
+				return text.isEmpty();
+			}), anim::type::instant);
+		}
+		addAccount->entity()->setClickedCallback([=] {
+			controller->window().preventOrInvoke([=] {
+				Core::App().setActivePrimaryWindow(&controller->window());
+				controller->session().domain().addActivated(MTP::Environment{});
+			});
 		});
-	});
+	}
 	const auto add = [&](Type type, rpl::producer<QString> title,
 			const style::icon &icon, QColor color, QString asset,
 			Fn<void()> action = nullptr,
 			rpl::producer<QString> label = rpl::single(QString()),
 			bool labelBadge = false) {
-		const auto wrap = content->add(object_ptr<Ui::SlideWrap<SidebarRow>>(
-			content, object_ptr<SidebarRow>(content,
+		const auto wrap = rows->add(object_ptr<Ui::SlideWrap<SidebarRow>>(
+			rows, object_ptr<SidebarRow>(rows,
 				rpl::duplicate(title), icon, color, std::move(asset),
 				_selected.value() | rpl::map([=](Type selected) {
 					return type && type == selected;
@@ -580,17 +662,19 @@ Sidebar::Sidebar(
 		});
 		return wrap->entity();
 	};
-	skip(10);
-	const auto myProfile = add(nullptr, tr::lng_menu_my_profile(), st::menuIconProfile,
-		QColor(0, 122, 255), u"Icon_SettingsStories"_q, [=] {
-			auto params = Window::SectionShow();
-			params.forbidLayer = true;
-			controller->showSection(
-				Info::Stories::MakeMyProfile(controller->session().user()),
-				params);
-		});
-	myProfile->setContextMenuPolicy(Qt::PreventContextMenu);
-	skip(20);
+	if (!openInLayer) {
+		skip(10);
+		const auto myProfile = add(nullptr, tr::lng_menu_my_profile(), st::menuIconProfile,
+			QColor(0, 122, 255), u"Icon_SettingsStories"_q, [=] {
+				auto params = Window::SectionShow();
+				params.forbidLayer = true;
+				controller->showSection(
+					Info::Stories::MakeMyProfile(controller->session().user()),
+					params);
+			});
+		myProfile->setContextMenuPolicy(Qt::PreventContextMenu);
+		skip(20);
+	}
 	const auto languageUpdates = [] {
 		return rpl::single(rpl::empty) | rpl::then(
 			Lang::GetInstance().updated());
@@ -601,119 +685,159 @@ Sidebar::Sidebar(
 				? russian : english;
 		});
 	};
-	add(TelegaId(), languageUpdates() | rpl::map(TelegaSettingsLabel),
-		st::macSettingsIcon, QColor(0, 122, 255), u"Icon_SettingsGeneral"_q);
-	add(nullptr, languageUpdates() | rpl::map(TelegaAiChatLabel),
-		st::menuIconChatBubble, QColor(175, 82, 222), QString(), [=] {
-			ShowTelegaAiChat(controller);
-		});
-	skip(20);
-	const auto addAppearance = [&] {
-		add(ChatId(), localized(u"Appearance"_q, u"Оформление"_q), st::menuIconChatBubble,
-			QColor(48, 176, 199), u"Icon_AppearanceSettings"_q);
-	};
-	const auto addPrivacy = [&] {
-		add(PrivacySecurityId(), tr::lng_settings_section_privacy(), st::menuIconLock,
-			QColor(142, 142, 147), u"Icon_SettingsSecurity"_q);
-	};
-	const auto addFolders = [&] {
-		add(FoldersId(), tr::lng_settings_section_filters(), st::macChatsIcon,
-			QColor(0, 122, 255), u"Icon_SettingsFilters"_q);
-	};
-	if (fluent) {
-		addAppearance();
-		addPrivacy();
-	} else {
-		add(MacGeneralId(), localized(u"General"_q, u"Основные"_q), st::macSettingsIcon,
-			QColor(142, 142, 147), u"Icon_SettingsGeneral"_q);
-	}
-	add(NotificationsId(), tr::lng_settings_section_notify(), st::menuIconNotifications,
-		QColor(255, 69, 58), u"Icon_SettingsNotifications"_q);
-	if (!fluent) {
-		addPrivacy();
-	}
-	add(DataStorageId(), tr::lng_settings_data_storage(), st::menuIconStorage,
-		QColor(175, 82, 222), u"Icon_SettingsStorage"_q);
-	if (fluent) {
-		add(nullptr, localized(u"Power saving"_q, u"Энергосбережение"_q),
-			st::menuIconPowerUsage, QColor(224, 143, 0), u"PowerSaving"_q, [=] {
-				controller->show(Box(PowerSavingBox, PowerSaving::Flags()));
+	const auto addAiChat = [&] {
+		add(nullptr, languageUpdates() | rpl::map(TelegaAiChatLabel),
+			st::menuIconChatBubble, QColor(175, 82, 222), QString(), [=] {
+				ShowTelegaAiChat(controller);
 			});
-		addFolders();
-	}
-	add(SessionsId(), tr::lng_settings_sessions_title(), st::menuIconDevices,
-		QColor(0, 122, 255), u"Icon_PrivacySettings_ActiveSessions"_q);
-	if (!fluent) {
-		addAppearance();
-	}
-	add(nullptr, tr::lng_settings_language(), st::menuIconChatBubble,
-		QColor(175, 82, 222), u"Icon_SettingsLanguage"_q, [=] {
-			static auto Guard = base::binary_guard();
-			Guard = LanguageBox::Show(controller);
-		}, rpl::single(rpl::empty) | rpl::then(
-			Lang::GetInstance().updated()
-		) | rpl::map([] { return Lang::GetInstance().nativeName(); }));
-	add(nullptr, tr::lng_settings_stickers_emoji(), st::menuIconStickers,
-		QColor(255, 149, 0), u"Icon_SettingsStickers"_q, [=] {
-			controller->show(Box<StickersBox>(
-				controller->uiShow(), StickersBox::Section::Installed));
+	};
+	const auto group = [&](QString title) {
+		skip(14);
+		const auto heading = content->add(
+			object_ptr<Ui::SlideWrap<Ui::FlatLabel>>(
+				content,
+				object_ptr<Ui::FlatLabel>(
+					content, std::move(title), st::materialSettingsPageHeader)),
+			style::margins(style::ConvertScale(12), 0, 0, style::ConvertScale(6)));
+		heading->toggleOn(query->value() | rpl::map([](const QString &text) {
+			return text.isEmpty();
+		}), anim::type::instant);
+		rows = AddGroupedSettingsRows(content).get();
+	};
+	if (openInLayer) {
+		group(u"Telegram"_q);
+		add(MainId(), localized(u"General"_q, u"Основные"_q),
+			st::menuIconSettings, QColor(), QString());
+		add(NotificationsId(), tr::lng_settings_section_notify(),
+			st::menuIconNotifications, QColor(), QString());
+		add(PrivacySecurityId(), tr::lng_settings_section_privacy(),
+			st::menuIconLock, QColor(), QString());
+		add(ChatId(), tr::lng_settings_section_chat_settings(),
+			st::menuIconChatBubble, QColor(), QString());
+		add(FoldersId(), tr::lng_settings_section_filters(),
+			st::menuIconShowInFolder, QColor(), QString());
+		add(AdvancedId(), tr::lng_settings_advanced(),
+			st::menuIconSettings, QColor(), QString());
+		add(CallsId(), tr::lng_settings_section_devices(),
+			st::menuIconSoundOn, QColor(), QString());
+		FinishGroupedSettingsRows(rows, &st::boxBg);
+		group(u"Telega Desktop"_q);
+		ForEachTelegaSection(controller, [&](Type type, QString title, const style::icon &icon) {
+			add(type, rpl::single(std::move(title)), icon, st::windowFg->c, QString());
 		});
-	if (fluent) {
-		add(AdvancedId(), tr::lng_settings_advanced(), st::macSettingsIcon,
-			QColor(142, 142, 147), u"Advanced"_q);
+		FinishGroupedSettingsRows(rows, &st::boxBg);
 	} else {
-		addFolders();
-	}
-	if (controller->session().premiumPossible()) {
+		add(TelegaId(), languageUpdates() | rpl::map(TelegaSettingsLabel),
+			st::macSettingsIcon, QColor(0, 122, 255), u"Icon_SettingsGeneral"_q);
+		addAiChat();
 		skip(20);
-		add(PremiumId(), tr::lng_premium_summary_title(), st::menuIconPremium,
-			QColor(142, 92, 246), u"Icon_Premium_Settings"_q, [=] {
-				controller->setPremiumRef("settings");
-				show(PremiumId());
-			});
-		controller->session().credits().load();
-		add(CreditsId(), tr::lng_settings_credits(), st::menuIconPremium,
-			QColor(255, 179, 0), u"Icon_Settings_Stars"_q, [=] {
-				controller->setPremiumRef("settings");
-				show(CreditsId());
-			}, controller->session().credits().balanceValue()
-				| rpl::map([](CreditsAmount amount) {
-					return amount
-						? Lang::FormatCreditsAmountToShort(amount).string
-						: QString();
-				}));
-		add(BusinessId(), tr::lng_business_title(), st::menuIconShop,
-			QColor(142, 92, 246), u"Icon_SettingsBusiness"_q);
-		if (controller->session().premiumCanBuy()) {
-			add(nullptr, tr::lng_settings_gift_premium(), st::menuIconGiftPremium,
-				QColor(142, 92, 246), u"Icon_Settings_GiftPremium"_q, [=] {
-					Ui::ChooseStarGiftRecipient(controller);
-				});
+		const auto addAppearance = [&] {
+			add(ChatId(), localized(u"Appearance"_q, u"Оформление"_q), st::menuIconChatBubble,
+				QColor(48, 176, 199), u"Icon_AppearanceSettings"_q);
+		};
+		const auto addPrivacy = [&] {
+			add(PrivacySecurityId(), tr::lng_settings_section_privacy(), st::menuIconLock,
+				QColor(142, 142, 147), u"Icon_SettingsSecurity"_q);
+		};
+		const auto addFolders = [&] {
+			add(FoldersId(), tr::lng_settings_section_filters(), st::macChatsIcon,
+				QColor(0, 122, 255), u"Icon_SettingsFilters"_q);
+		};
+		if (fluent) {
+			addAppearance();
+			addPrivacy();
+		} else {
+			add(MacGeneralId(), localized(u"General"_q, u"Основные"_q), st::macSettingsIcon,
+				QColor(142, 142, 147), u"Icon_SettingsGeneral"_q);
 		}
-	}
-	skip(20);
-	const auto addAskQuestion = [&] {
-		add(nullptr, tr::lng_settings_ask_question(), st::menuIconDiscussion,
-			QColor(0, 122, 255), u"Icon_SettingsAskQuestion"_q, [=] {
-				OpenAskQuestionConfirm(controller);
+		add(NotificationsId(), tr::lng_settings_section_notify(), st::menuIconNotifications,
+			QColor(255, 69, 58), u"Icon_SettingsNotifications"_q);
+		if (!fluent) {
+			addPrivacy();
+		}
+		add(DataStorageId(), tr::lng_settings_data_storage(), st::menuIconStorage,
+			QColor(175, 82, 222), u"Icon_SettingsStorage"_q);
+		if (fluent) {
+			add(nullptr, localized(u"Power saving"_q, u"Энергосбережение"_q),
+				st::menuIconPowerUsage, QColor(224, 143, 0), u"PowerSaving"_q, [=] {
+					controller->show(Box(PowerSavingBox, PowerSaving::Flags()));
+				});
+			addFolders();
+		}
+		add(SessionsId(), tr::lng_settings_sessions_title(), st::menuIconDevices,
+			QColor(0, 122, 255), u"Icon_PrivacySettings_ActiveSessions"_q);
+		if (!fluent) {
+			addAppearance();
+		}
+		add(nullptr, tr::lng_settings_language(), st::menuIconChatBubble,
+			QColor(175, 82, 222), u"Icon_SettingsLanguage"_q, [=] {
+				static auto Guard = base::binary_guard();
+				Guard = LanguageBox::Show(controller);
+			}, rpl::single(rpl::empty) | rpl::then(
+				Lang::GetInstance().updated()
+			) | rpl::map([] { return Lang::GetInstance().nativeName(); }));
+		add(nullptr, tr::lng_settings_stickers_emoji(), st::menuIconStickers,
+			QColor(255, 149, 0), u"Icon_SettingsStickers"_q, [=] {
+				controller->show(Box<StickersBox>(
+					controller->uiShow(), StickersBox::Section::Installed));
 			});
-	};
-	if (fluent) {
-		addAskQuestion();
-	}
-	add(nullptr, tr::lng_settings_faq(), st::menuIconFaq,
-		QColor(0, 122, 255), u"Icon_SettingsFaq"_q, [=] {
-			OpenFaq(controller);
-		});
-	if (fluent) {
-		add(nullptr, tr::lng_settings_features(), st::menuIconInfo,
-			QColor(245, 181, 42), u"Tips"_q, [=] { OpenFeatures(controller); });
-		add(nullptr, localized(u"Privacy Policy"_q, u"Политика конфиденциальности"_q),
-			st::menuIconLock, QColor(142, 142, 147), u"PrivacyPolicy"_q, [] {
-				UrlClickHandler::Open(u"https://telegram.org/privacy"_q);
+		if (fluent) {
+			add(AdvancedId(), tr::lng_settings_advanced(), st::macSettingsIcon,
+				QColor(142, 142, 147), u"Advanced"_q);
+		} else {
+			addFolders();
+		}
+		if (controller->session().premiumPossible()) {
+			skip(20);
+			add(PremiumId(), tr::lng_premium_summary_title(), st::menuIconPremium,
+				QColor(142, 92, 246), u"Icon_Premium_Settings"_q, [=] {
+					controller->setPremiumRef("settings");
+					show(PremiumId());
+				});
+			controller->session().credits().load();
+			add(CreditsId(), tr::lng_settings_credits(), st::menuIconPremium,
+				QColor(255, 179, 0), u"Icon_Settings_Stars"_q, [=] {
+					controller->setPremiumRef("settings");
+					show(CreditsId());
+				}, controller->session().credits().balanceValue()
+					| rpl::map([](CreditsAmount amount) {
+						return amount
+							? Lang::FormatCreditsAmountToShort(amount).string
+							: QString();
+					}));
+			add(BusinessId(), tr::lng_business_title(), st::menuIconShop,
+				QColor(142, 92, 246), u"Icon_SettingsBusiness"_q);
+			if (controller->session().premiumCanBuy()) {
+				add(nullptr, tr::lng_settings_gift_premium(), st::menuIconGiftPremium,
+					QColor(142, 92, 246), u"Icon_Settings_GiftPremium"_q, [=] {
+						Ui::ChooseStarGiftRecipient(controller);
+					});
+			}
+		}
+		skip(20);
+		const auto addAskQuestion = [&] {
+			add(nullptr, tr::lng_settings_ask_question(), st::menuIconDiscussion,
+				QColor(0, 122, 255), u"Icon_SettingsAskQuestion"_q, [=] {
+					OpenAskQuestionConfirm(controller);
+				});
+		};
+		if (fluent) {
+			addAskQuestion();
+		}
+		add(nullptr, tr::lng_settings_faq(), st::menuIconFaq,
+			QColor(0, 122, 255), u"Icon_SettingsFaq"_q, [=] {
+				OpenFaq(controller);
 			});
-	} else {
-		addAskQuestion();
+		if (fluent) {
+			add(nullptr, tr::lng_settings_features(), st::menuIconInfo,
+				QColor(245, 181, 42), u"Tips"_q, [=] { OpenFeatures(controller); });
+			add(nullptr, localized(u"Privacy Policy"_q, u"Политика конфиденциальности"_q),
+				st::menuIconLock, QColor(142, 142, 147), u"PrivacyPolicy"_q, [] {
+					UrlClickHandler::Open(u"https://telegram.org/privacy"_q);
+				});
+		} else {
+			addAskQuestion();
+		}
 	}
 	skip(20);
 	const auto version = currentVersionText();
@@ -745,13 +869,24 @@ Sidebar::Sidebar(
 		edit->hide();
 		back->setAccessibleName(tr::lng_go_back(tr::now));
 		back->setClickedCallback(std::move(close));
-	} else {
+	} else if (menu) {
 		setContextMenuPolicy(Qt::CustomContextMenu);
 		QObject::connect(this, &QWidget::customContextMenuRequested, this,
 			[menu = std::move(menu)] { menu(); });
 	}
+	if (openInLayer) {
+		edit->hide();
+		qr->hide();
+	}
 	const auto position = [=] {
-		const auto header = fluent ? style::ConvertScale(44) : st::macSettingsHeaderHeight;
+		if (openInLayer) {
+			scroll->setGeometry(rect());
+			content->resizeToWidth(width());
+			return;
+		}
+		const auto header = fluent
+			? style::ConvertScale(52)
+			: st::macSettingsHeaderHeight;
 		edit->moveToRight(style::ConvertScale(10),
 			(st::macSettingsStatusHeight - edit->height()) / 2);
 		if (back) {
@@ -779,6 +914,9 @@ Sidebar::Sidebar(
 	}, lifetime());
 	paintRequest() | rpl::on_next([=] {
 		auto p = QPainter(this);
+		if (openInLayer) {
+			return;
+		}
 		const auto inset = style::ConvertScale(50);
 		p.fillRect(rect(), fluent ? st::dialogsBg : st::boxSearchBg);
 		if (fluent) {

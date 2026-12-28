@@ -15,7 +15,15 @@ class Session;
 
 namespace Data {
 
-enum class ArchiveOption { Deleted, Edits, Bots, Translucent };
+enum class ArchiveOption {
+	Deleted,
+	Edits,
+	Bots,
+	Translucent,
+	OpenOnce,
+	KeepOnce,
+	Count,
+};
 enum class DeletedMark { None, Text, Trash, Cross, Eye };
 
 [[nodiscard]] QString DeletedMarkText(DeletedMark mark);
@@ -37,10 +45,14 @@ public:
 		TimeId date,
 		const TextWithEntities &next);
 	[[nodiscard]] bool willSaveDeleted(not_null<HistoryItem*> item) const;
-	[[nodiscard]] bool saveDeleted(const std::vector<not_null<HistoryItem*>> &items);
+	[[nodiscard]] bool canKeepDeleted(not_null<HistoryItem*> item) const;
+	[[nodiscard]] bool saveDeleted(
+		const std::vector<not_null<HistoryItem*>> &items,
+		bool explicitKeep = false);
 	void restore(not_null<History*> history);
 	void forget(FullMsgId id);
 	void clear();
+	void deleteArchived(const std::vector<FullMsgId> &ids);
 
 	[[nodiscard]] bool isDeleted(FullMsgId id) const;
 	struct Revision {
@@ -75,7 +87,7 @@ private:
 	void refreshCopies();
 
 	const not_null<Main::Session*> _session;
-	std::array<rpl::variable<bool>, 4> _options;
+	std::array<rpl::variable<bool>, int(ArchiveOption::Count)> _options;
 	rpl::variable<DeletedMark> _mark = DeletedMark::Trash;
 	std::map<FullMsgId, Entry> _entries;
 	std::map<FullMsgId, MTPMessageMedia> _media;

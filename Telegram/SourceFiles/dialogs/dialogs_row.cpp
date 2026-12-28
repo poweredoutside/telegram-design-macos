@@ -438,7 +438,13 @@ const style::DialogRow &DefaultRowStyle() {
 		result.nameTop = s(12);
 		result.textLeft = s(74);
 		result.textTop = s(37);
-		if (Core::Telega::UseWindows11Style()) {
+		if (Core::Telega::UseMaterial3Style()) {
+			result.height = s(67);
+			result.padding = QMargins(s(13), s(9), s(12), s(9));
+			result.nameLeft = result.textLeft = s(75);
+			result.nameTop = s(10);
+			result.textTop = s(35);
+		} else if (Core::Telega::UseWindows11Style()) {
 			result.padding = QMargins(s(16), s(10), s(16), s(10));
 			result.photoSize = s(48);
 			result.nameTop = s(14);

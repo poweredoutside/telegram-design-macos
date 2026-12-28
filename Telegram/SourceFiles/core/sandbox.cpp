@@ -21,6 +21,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/api_credentials.h"
 #include "core/application.h"
 #include "core/external_control.h"
+#include "core/core_telega_menu.h"
+#include "core/core_telega_preferences.h"
 #include "core/launcher.h"
 #include "core/local_url_handlers.h"
 #include "core/update_checker.h"
@@ -412,8 +414,11 @@ void Sandbox::socketConnected() {
 			+ EscapeTo7bit(url.toString(QUrl::FullyEncoded))
 			+ ';';
 	}
+	const auto &task = Launcher::Instance().taskbarCommand();
 	if (cQuit()) {
 		commands += u"CMD:quit;"_q;
+	} else if (!task.isEmpty()) {
+		commands += u"CMD:"_q + task + ';';
 	} else if (cRefStartUrls().isEmpty()) {
 		commands += u"CMD:show;"_q;
 	}
@@ -461,6 +466,10 @@ void Sandbox::socketError(QLocalSocket::LocalSocketError e) {
 
 	if (_secondInstance) {
 		LOG(("Could not write show command, error %1, quitting...").arg(e));
+		return Quit();
+	}
+
+	if (!Launcher::Instance().taskbarCommand().isEmpty()) {
 		return Quit();
 	}
 
@@ -751,17 +760,17 @@ void Sandbox::refreshGlobalProxy() {
 }
 
 void Sandbox::checkForEmptyLoopNestingLevel() {
-	// _loopNestingLevel == _eventNestingLevel means that we had a
-	// native event in a nesting loop that didn't get a notify() call
-	// after. That means we already have exited the nesting loop and
-	// there must not be any postponed calls with that nesting level.
-	if (_loopNestingLevel == _eventNestingLevel) {
-		Assert(_postponedCallsDeferred
-			|| _postponedCalls.empty()
-			|| _postponedCalls.back().loopNestingLevel < _loopNestingLevel);
+	if (_loopNestingLevel != 0 && _loopNestingLevel == _eventNestingLevel) {
 		Assert(!_previousLoopNestingLevels.empty());
-
-		_loopNestingLevel = _previousLoopNestingLevels.back();
+		const auto previous = _previousLoopNestingLevels.back();
+		// A native event can queue work before its nested loop exits without notify().
+		for (auto i = _postponedCalls.rbegin(); i != _postponedCalls.rend(); ++i) {
+			if (i->loopNestingLevel != _loopNestingLevel) {
+				break;
+			}
+			i->loopNestingLevel = previous;
+		}
+		_loopNestingLevel = previous;
 		_previousLoopNestingLevels.pop_back();
 	}
 }
@@ -770,6 +779,10 @@ void Sandbox::postponeCall(FnMut<void()> &&callable) {
 	Expects(callable != nullptr);
 	Expects(_eventNestingLevel >= _loopNestingLevel);
 
+	if (_eventNestingLevel == 0) {
+		InvokeQueued(this, std::move(callable));
+		return;
+	}
 	checkForEmptyLoopNestingLevel();
 	_postponedCalls.push_back({
 		_loopNestingLevel,
@@ -928,6 +941,12 @@ uint64 Sandbox::execExternal(const QString &cmd) {
 		}
 	} else if (cmd == "quit") {
 		Quit();
+	} else if (Core::IsAppLaunched() && Telega::UseMaterial3Style()) {
+		if (cmd == u"streamer-on"_q || cmd == u"streamer-off"_q) {
+			Telega::SetProtectMainWindow(cmd == u"streamer-on"_q);
+		} else if (cmd == u"ghost-on"_q || cmd == u"ghost-off"_q) {
+			Telega::SetGhostModeEnabled(cmd == u"ghost-on"_q);
+		}
 	}
 	return 0;
 }

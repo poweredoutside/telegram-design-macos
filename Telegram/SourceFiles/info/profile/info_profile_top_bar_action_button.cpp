@@ -12,6 +12,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/effects/ripple_animation.h"
 #include "ui/painter.h"
 #include "ui/rect.h"
+#include "ui/style/style_material.h"
 
 #include "styles/style_info.h"
 #include "styles/style_layers.h"
@@ -152,7 +153,9 @@ void TopBarActionButton::paintEvent(QPaintEvent *e) {
 
 	p.setPen(Qt::NoPen);
 	p.setBrush(_bgColor);
-	const auto radius = _radius ? _radius : st::boxRadius;
+	const auto radius = style::MaterialDesign().enabled
+		? std::min(style::ConvertScale(20), height() / 2)
+		: _radius ? _radius : st::boxRadius;
 	{
 		auto hq = PainterHighQualityEnabler(p);
 		p.drawRoundedRect(rect(), radius, radius);

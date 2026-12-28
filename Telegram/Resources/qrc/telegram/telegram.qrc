@@ -1,5 +1,6 @@
 <RCC>
   <qresource prefix="/gui">
+    <file alias="telega-mark-white.png">../../art/telega-mark-white.png</file>
     <file alias="material-fonts/GoogleSans-Regular.ttf">../../fonts/google-sans/GoogleSans-Regular.ttf</file>
     <file alias="material-fonts/GoogleSans-SemiBold.ttf">../../fonts/google-sans/GoogleSans-SemiBold.ttf</file>
     <file alias="material-fonts/GoogleSans-Italic.ttf">../../fonts/google-sans/GoogleSans-Italic.ttf</file>

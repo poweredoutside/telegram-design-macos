@@ -988,7 +988,11 @@ void Histories::deleteMessagesByDates(
 	history->destroyMessagesByDates(minDate, maxDate);
 }
 
-void Histories::deleteMessages(const MessageIdsList &ids, bool revoke) {
+void Histories::deleteMessages(
+		const MessageIdsList &ids,
+		bool revoke,
+		std::optional<bool> keepLocal) {
+	auto archived = std::vector<FullMsgId>();
 	auto remove = std::vector<not_null<HistoryItem*>>();
 	remove.reserve(ids.size());
 	base::flat_map<not_null<History*>, QVector<MTPint>> idsByPeer;
@@ -996,6 +1000,10 @@ void Histories::deleteMessages(const MessageIdsList &ids, bool revoke) {
 	base::flat_map<BusinessShortcutId, QVector<MTPint>> quickIdsByShortcut;
 	base::flat_set<not_null<DocumentData*>> savedMusic;
 	for (const auto &itemId : ids) {
+		if (_owner->messageArchive().isDeleted(itemId)) {
+			archived.push_back(itemId);
+			continue;
+		}
 		if (const auto item = _owner->message(itemId)) {
 			const auto history = item->history();
 			if (item->isSavedMusicItem()) {
@@ -1037,7 +1045,7 @@ void Histories::deleteMessages(const MessageIdsList &ids, bool revoke) {
 			if (item->isRegular()) {
 				history->rememberDeletedMessage(itemId.msg);
 				idsByPeer[history].push_back(MTP_int(itemId.msg));
-				if (_owner->messageArchive().willSaveDeleted(item)) {
+				if (!keepLocal && _owner->messageArchive().willSaveDeleted(item)) {
 					continue;
 				}
 			}
@@ -1069,6 +1077,8 @@ void Histories::deleteMessages(const MessageIdsList &ids, bool revoke) {
 		document->owner().savedMusic().remove(document);
 	}
 
+	const auto saved = keepLocal.value_or(false)
+		&& _owner->messageArchive().saveDeleted(remove, true);
 	if (!remove.empty()) {
 		_owner->notifyItemsAboutToBeDestroyed(remove);
 	}
@@ -1080,6 +1090,12 @@ void Histories::deleteMessages(const MessageIdsList &ids, bool revoke) {
 
 		if (wasLast || wasInChats) {
 			history->requestChatListMessage();
+		}
+	}
+	_owner->messageArchive().deleteArchived(archived);
+	if (saved) {
+		for (const auto &[history, ids] : idsByPeer) {
+			history->checkLocalMessages();
 		}
 	}
 }

@@ -14,7 +14,8 @@ Liquid Glass: Настройки → Оформление → Liquid Glass.
 удалите оставшуюся папку TelegramForcePortable вручную.
 Автообновления для этой сборки поступают только из GitHub Releases проекта
 poweredoutside/telegram-design-macos и требуют подписи проекта.
-Галочка Tg Ws Proxy запускает локальный прокси вместе с Telega Desktop.
+По умолчанию tg-ws-proxy запускается вместе с Telega Desktop.
+Чтобы отключить автозапуск, выключите переключатель в установщике.
 Для первого подключения выберите «Открыть в Telegram» в меню прокси
 и подтвердите подключение. Установщик не меняет ваши настройки прокси.
 
@@ -25,8 +26,8 @@ Account data is stored in TelegramForcePortable beside Telegram.exe.
 Setup contains no account data. Uninstall preserves your account folder.
 To remove all data, log out first and delete the remaining folder manually.
 Only signed releases from poweredoutside/telegram-design-macos can update
-this build automatically. The Tg Ws Proxy option starts a local proxy with
-Telega Desktop. Use the proxy tray menu to connect on first use, then confirm in
+this build automatically. By default, tg-ws-proxy starts with Telega Desktop.
+Turn off the switch in Setup to disable automatic startup. Use the proxy tray menu to connect on first use, then confirm in
 Telega Desktop. Setup does not change your proxy settings.
 
 Telegram Desktop authors retain their original copyrights.

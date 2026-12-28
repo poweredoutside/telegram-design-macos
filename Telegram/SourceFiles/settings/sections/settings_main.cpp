@@ -35,6 +35,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "info/profile/info_profile_values.h"
 #include "info/stories/info_stories_widget.h"
 #include "info/info_memento.h"
+#include "info/info_layer_widget.h"
 #include "lang/lang_cloud_manager.h"
 #include "lang/lang_instance.h"
 #include "lang/lang_keys.h"
@@ -56,8 +57,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "settings/sections/settings_notifications.h"
 #include "settings/sections/settings_premium.h"
 #include "settings/sections/settings_privacy_security.h"
+#include "settings/sections/settings_sidebar.h"
 #include "settings/settings_builder.h"
 #include "settings/settings_codes.h"
+#include "settings/settings_common.h"
 #include "settings/settings_common_session.h"
 #include "settings/settings_faq_suggestions.h"
 #include "settings/settings_power_saving.h"
@@ -70,6 +73,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/layers/generic_box.h"
 #include "ui/power_saving.h"
 #include "ui/rect.h"
+#include "ui/style/style_core_scale.h"
+#include "ui/style/style_material.h"
 #include "ui/text/format_values.h"
 #include "ui/text/text_utilities.h"
 #include "ui/toast/toast.h"
@@ -86,6 +91,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "window/window_controller.h"
 #include "window/window_session_controller.h"
 
+#include <rpl/merge.h>
 #include <QtGui/QClipboard>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QWindow>
@@ -145,7 +151,9 @@ Cover::Cover(
 	parent,
 	st::settingsPhotoTop
 		+ st::infoProfileCover.photo.size.height()
-		+ st::settingsPhotoBottom)
+		+ (Core::Telega::UseMaterial3Style()
+			? st::settingsPhotoTop
+			: st::settingsPhotoBottom))
 , _controller(controller)
 , _user(user)
 , _badge(
@@ -170,6 +178,16 @@ Cover::Cover(
 , _name(this, st::infoProfileCover.name)
 , _phone(this, st::defaultFlatLabel, st::popupMenuWithIcons)
 , _username(this, st::infoProfileMegagroupCover.status) {
+	if (Core::Telega::UseMaterial3Style()) {
+		paintRequest() | rpl::on_next([=] {
+			auto p = QPainter(this);
+			p.setRenderHint(QPainter::Antialiasing);
+			p.setPen(Qt::NoPen);
+			p.setBrush(style::MaterialTone(st::boxBg->c, st::windowFg->c, .06));
+			const auto radius = style::ConvertScale(18);
+			p.drawRoundedRect(rect(), radius, radius);
+		}, lifetime());
+	}
 	_user->updateFull();
 
 	_name->setSelectable(true);
@@ -244,7 +262,9 @@ void Cover::setupChildGeometry() {
 	widthValue(
 	) | rpl::on_next([=](int newWidth) {
 		_userpic->moveToLeft(
-			st::settingsPhotoLeft,
+			Core::Telega::UseMaterial3Style()
+				? style::ConvertScale(12)
+				: st::settingsPhotoLeft,
 			st::settingsPhotoTop,
 			newWidth);
 		refreshNameGeometry(newWidth);
@@ -300,7 +320,9 @@ void Cover::initViewers() {
 }
 
 void Cover::refreshNameGeometry(int newWidth) {
-	const auto nameLeft = st::settingsNameLeft;
+	const auto nameLeft = Core::Telega::UseMaterial3Style()
+		? style::ConvertScale(103)
+		: st::settingsNameLeft;
 	const auto nameTop = st::settingsNameTop;
 	const auto qrButtonWidth = (_qrButton && !_qrButton->isHidden())
 		? (_qrButton->width() + st::infoProfileCover.rightSkip)
@@ -321,7 +343,9 @@ void Cover::refreshNameGeometry(int newWidth) {
 }
 
 void Cover::refreshPhoneGeometry(int newWidth) {
-	const auto phoneLeft = st::settingsPhoneLeft;
+	const auto phoneLeft = Core::Telega::UseMaterial3Style()
+		? style::ConvertScale(103)
+		: st::settingsPhoneLeft;
 	const auto phoneTop = st::settingsPhoneTop;
 	const auto phoneWidth = newWidth
 		- phoneLeft
@@ -331,7 +355,9 @@ void Cover::refreshPhoneGeometry(int newWidth) {
 }
 
 void Cover::refreshUsernameGeometry(int newWidth) {
-	const auto usernameLeft = st::settingsUsernameLeft;
+	const auto usernameLeft = Core::Telega::UseMaterial3Style()
+		? style::ConvertScale(103)
+		: st::settingsUsernameLeft;
 	const auto usernameTop = _phone->isHidden()
 		? st::settingsPhoneTop
 		: st::settingsUsernameTop;
@@ -371,10 +397,14 @@ void BuildTelegaButtons(SectionBuilder &builder) {
 		},
 		.keywords = { u"gemini"_q, u"themes"_q, u"brightness"_q },
 	});
-	const auto aiTitle = TelegaAiChatLabel();
+}
+
+void BuildAiChatButton(SectionBuilder &builder) {
+	const auto controller = builder.controller();
+	const auto material = Core::Telega::UseMaterial3Style();
 	builder.addButton({
 		.id = u"main/telega-ai-chat"_q,
-		.title = rpl::single(aiTitle),
+		.title = rpl::single(TelegaAiChatLabel()),
 		.icon = { &st::menuIconCraftTraits },
 		.onClick = [=] {
 			if (controller) {
@@ -382,23 +412,40 @@ void BuildTelegaButtons(SectionBuilder &builder) {
 			}
 		},
 		.keywords = { u"gemini"_q, u"ai"_q, u"chat"_q },
+		.shown = material
+			? MainSettingsItemShownValue(MainSettingsItem::AiChat)
+			: rpl::single(true),
 	});
 }
 
-void BuildSectionButtons(SectionBuilder &builder) {
+void BuildSectionButtons(
+		SectionBuilder &builder,
+		rpl::producer<bool> compact = nullptr) {
 	const auto session = builder.session();
 	const auto controller = builder.controller();
 	const auto showOther = builder.showOther();
-	if (builder.groupedLayout()) {
-		builder.group([&] { BuildTelegaButtons(builder); });
+	const auto material = Core::Telega::UseMaterial3Style();
+	if (material && builder.container()) {
+		builder.group([&] { BuildAiChatButton(builder); });
+		builder.addSkip();
 	} else {
-		builder.add([](const BuildContext &context) {
-			auto scoped = SectionBuilder(context);
-			scoped.enableGroupedLayout();
-			scoped.group([&] { BuildTelegaButtons(scoped); });
-		});
+		if (builder.groupedLayout()) {
+			builder.group([&] {
+				BuildTelegaButtons(builder);
+				BuildAiChatButton(builder);
+			});
+		} else {
+			builder.add([](const BuildContext &context) {
+				auto scoped = SectionBuilder(context);
+				scoped.enableGroupedLayout();
+				scoped.group([&] {
+					BuildTelegaButtons(scoped);
+					BuildAiChatButton(scoped);
+				});
+			});
+		}
+		builder.addSkip();
 	}
-	builder.addSkip();
 
 	builder.group([&] {
 		if (!session->supportMode()) {
@@ -413,74 +460,83 @@ void BuildSectionButtons(SectionBuilder &builder) {
 			});
 		}
 
-		builder.addSectionButton({
-			.title = tr::lng_settings_section_notify(),
-			.targetSection = NotificationsId(),
-			.icon = { &st::menuIconNotifications },
-			.keywords = { u"alerts"_q, u"sounds"_q, u"badge"_q },
-		});
+		const auto navigation = [&] {
+			builder.addSectionButton({
+				.title = tr::lng_settings_section_notify(),
+				.targetSection = NotificationsId(),
+				.icon = { &st::menuIconNotifications },
+				.keywords = { u"alerts"_q, u"sounds"_q, u"badge"_q },
+			});
 
-		builder.addSectionButton({
-			.title = tr::lng_settings_section_privacy(),
-			.targetSection = PrivacySecurityId(),
-			.icon = { &st::menuIconLock },
-			.keywords = { u"security"_q, u"passcode"_q, u"password"_q, u"2fa"_q },
-		});
+			builder.addSectionButton({
+				.title = tr::lng_settings_section_privacy(),
+				.targetSection = PrivacySecurityId(),
+				.icon = { &st::menuIconLock },
+				.keywords = { u"security"_q, u"passcode"_q, u"password"_q, u"2fa"_q },
+			});
 
-		builder.addSectionButton({
-			.title = tr::lng_settings_section_chat_settings(),
-			.targetSection = ChatId(),
-			.icon = { &st::menuIconChatBubble },
-			.keywords = { u"themes"_q, u"appearance"_q, u"stickers"_q },
-		});
+			builder.addSectionButton({
+				.title = tr::lng_settings_section_chat_settings(),
+				.targetSection = ChatId(),
+				.icon = { &st::menuIconChatBubble },
+				.keywords = { u"themes"_q, u"appearance"_q, u"stickers"_q },
+			});
 
-		{ // Folders
-			const auto preload = [=] {
-				session->data().chatsFilters().requestSuggested();
-			};
-			const auto hasFilters = session->data().chatsFilters().has()
-				|| session->settings().dialogsFiltersEnabled();
+			{ // Folders
+				const auto preload = [=] {
+					session->data().chatsFilters().requestSuggested();
+				};
+				const auto hasFilters = session->data().chatsFilters().has()
+					|| session->settings().dialogsFiltersEnabled();
 
-			auto shownProducer = hasFilters
-				? rpl::single(true) | rpl::type_erased
-				: (rpl::single(rpl::empty) | rpl::then(
-					session->appConfig().refreshed()
-				) | rpl::map([=] {
-				const auto enabled = session->appConfig().get<bool>(
-					u"dialog_filters_enabled"_q,
-					false);
-				if (enabled) {
+				auto shownProducer = hasFilters
+					? rpl::single(true) | rpl::type_erased
+					: (rpl::single(rpl::empty) | rpl::then(
+						session->appConfig().refreshed()
+					) | rpl::map([=] {
+					const auto enabled = session->appConfig().get<bool>(
+						u"dialog_filters_enabled"_q,
+						false);
+					if (enabled) {
+						preload();
+					}
+					return enabled;
+				}));
+
+				if (hasFilters) {
 					preload();
 				}
-				return enabled;
-			}));
 
-			if (hasFilters) {
-				preload();
+				builder.addButton({
+					.title = tr::lng_settings_section_filters(),
+					.icon = { &st::menuIconShowInFolder },
+					.onClick = [=] { showOther(FoldersId()); },
+					.keywords = { u"filters"_q, u"tabs"_q },
+					.shown = std::move(shownProducer),
+				});
 			}
 
-			builder.addButton({
-				.title = tr::lng_settings_section_filters(),
-				.icon = { &st::menuIconShowInFolder },
-				.onClick = [=] { showOther(FoldersId()); },
-				.keywords = { u"filters"_q, u"tabs"_q },
-				.shown = std::move(shownProducer),
+			builder.addSectionButton({
+				.title = tr::lng_settings_advanced(),
+				.targetSection = AdvancedId(),
+				.icon = { &st::menuIconManage },
+				.keywords = { u"performance"_q, u"proxy"_q, u"experimental"_q },
 			});
+
+			builder.addSectionButton({
+				.title = tr::lng_settings_section_devices(),
+				.targetSection = CallsId(),
+				.icon = { &st::menuIconUnmute },
+				.keywords = { u"sessions"_q, u"calls"_q },
+			});
+		};
+		if (compact) {
+			builder.scope(navigation, std::move(compact), [](auto wrap) {
+				wrap->setDuration(0);
+			});
+		} else {
+			navigation();
 		}
-
-		builder.addSectionButton({
-			.title = tr::lng_settings_advanced(),
-			.targetSection = AdvancedId(),
-			.icon = { &st::menuIconManage },
-			.keywords = { u"performance"_q, u"proxy"_q, u"experimental"_q },
-		});
-
-		builder.addSectionButton({
-			.title = tr::lng_settings_section_devices(),
-			.targetSection = CallsId(),
-			.icon = { &st::menuIconUnmute },
-			.keywords = { u"sessions"_q, u"calls"_q },
-		});
 
 		builder.addButton({
 			.id = u"main/power"_q,
@@ -813,7 +869,10 @@ void Main::setupContent() {
 	const auto cover = content->add(object_ptr<Cover>(
 		content,
 		window,
-		session->user()));
+		session->user()), Core::Telega::UseMaterial3Style()
+			? style::margins(style::ConvertScale(10), 0,
+				style::ConvertScale(10), style::ConvertScale(14))
+			: style::margins());
 	_userpic = cover->userpic();
 
 	const SectionBuildMethod buildMethod = [](
@@ -834,16 +893,54 @@ void Main::setupContent() {
 			.highlights = highlights,
 		});
 		if (Core::Telega::UseMaterial3Style() || Core::Telega::UseWindows11Style()) {
-			builder.enableGroupedLayout();
+			builder.enableGroupedLayout(Core::Telega::UseMaterial3Style());
 		}
 		builder.addDivider();
 		builder.addSkip();
 		BuildValidationSuggestions(builder);
-		BuildSectionButtons(builder);
+		auto narrow = rpl::producer<bool>();
+		if (Core::Telega::UseMaterial3Style()) {
+			narrow = rpl::merge(
+				container->widthValue() | rpl::to_empty,
+				rpl::duplicate(showFinished)
+			) | rpl::map([=] {
+				for (auto parent = container->parentWidget(); parent;
+						parent = parent->parentWidget()) {
+					if (dynamic_cast<Info::LayerWidget*>(parent)) {
+						for (const auto child : parent->children()) {
+							if (dynamic_cast<Sidebar*>(child)) {
+								return false;
+							}
+						}
+						break;
+					}
+				}
+				return true;
+			}) | rpl::distinct_until_changed();
+		}
+		BuildSectionButtons(builder, rpl::duplicate(narrow));
 		builder.addSkip();
 		BuildInterfaceScale(builder);
 		BuildPremiumSection(builder);
 		BuildHelpSection(builder);
+		if (Core::Telega::UseMaterial3Style()) {
+			const auto outer = builder.container();
+			const auto compact = outer->add(
+				object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(
+					outer, object_ptr<Ui::VerticalLayout>(outer)));
+			Ui::AddSkip(compact->entity(), style::ConvertScale(14));
+			const auto group = AddGroupedSettingsRows(compact->entity());
+			const auto showSection = builder.showOther();
+			ForEachTelegaSection(controller, [&](Type type, QString title, const style::icon &icon) {
+				AddButtonWithIcon(group, rpl::single(std::move(title)),
+					st::defaultSettingsButton, { &icon }
+				)->setClickedCallback([=] { showSection(type); });
+			});
+			FinishGroupedSettingsRows(group);
+			compact->toggleOn(std::move(narrow), anim::type::instant);
+			compact->finishAnimating();
+			builder.addSkip(style::ConvertScale(20));
+		}
 
 		std::move(showFinished) | rpl::on_next([=] {
 			for (const auto &[id, entry] : *highlights) {
@@ -1208,6 +1305,14 @@ void SetupInterfaceScale(
 		icon ? st::settingsScalePadding : st::settingsBigScalePadding);
 	const auto slider = sliderWithLabel.slider;
 	const auto label = sliderWithLabel.label;
+	if (icon && Core::Telega::UseMaterial3Style() && style::MaterialDesign().sliders) {
+		slider->setColorOverrides({
+			.activeFg = style::MaterialTone(
+				st::boxBg->c, st::windowActiveTextFg->c, .65),
+			.inactiveFg = style::MaterialTone(
+				st::boxBg->c, st::windowFg->c, .13),
+		});
+	}
 	slider->setAccessibleName(tr::lng_settings_scale(tr::now));
 
 	const auto updateLabel = [=](int scale) {

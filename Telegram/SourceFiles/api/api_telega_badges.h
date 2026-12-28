@@ -4,6 +4,8 @@
 
 #include <QtCore/QString>
 
+class PeerData;
+
 namespace Api::TelegaBadges {
 
 enum class Type { Supporter, Developer };
@@ -29,6 +31,15 @@ void Set(
 	std::optional<Type> type,
 	QString comment,
 	std::optional<int> days,
+	const QByteArray &token,
+	Fn<void(Result)> done);
+
+[[nodiscard]] std::optional<qint64> VerificationId(qint64 entered, bool groupOrChannel);
+[[nodiscard]] bool IsVerified(PeerData *peer);
+void SetVerification(
+	not_null<QObject*> context,
+	qint64 id,
+	bool verified,
 	const QByteArray &token,
 	Fn<void(Result)> done);
 
